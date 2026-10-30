@@ -18,6 +18,7 @@
   },
   "homepage": "https://github.com/2026-02-elev/api-gateway#readme",
   "dependencies": {
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "mqtt": "^5.16.1"
   }
 }
