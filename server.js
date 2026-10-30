@@ -1,7 +1,11 @@
-
 const express = require('express');
+const { startMqtt } = require('./src/mqttClient');
+
 const app = express();
 const PORT = 3000;
+
+// MQTT 연결 시작
+startMqtt();
 
 app.get('/health', (req, res) => {
   res.json({
@@ -13,4 +17,3 @@ app.get('/health', (req, res) => {
 app.listen(PORT, () => {
   console.log(`Server running at http://localhost:${PORT}`);
 });
-  
