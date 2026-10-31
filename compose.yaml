@@ -1,0 +1,9 @@
+services:
+  mosquitto:  # 서비스 이름
+    image: eclipse-mosquitto:2
+    container_name: cellguard-mosquitto # 컨테이너 이름
+    ports:
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    restart: unless-stopped
