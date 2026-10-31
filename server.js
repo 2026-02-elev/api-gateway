@@ -1,5 +1,5 @@
 const express = require('express');
-const { startMqtt } = require('./src/mqttClient');
+const { startMqtt } = require('./src/mqtt/mqttClient');
 
 const app = express();
 const PORT = 3000;
