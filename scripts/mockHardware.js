@@ -45,6 +45,7 @@ function createTelemetry() {
 
   return {
     schema_version: 'normalized_sample_v1',
+    record_status: 'OK',  // 추가
     source: 'synthetic',
 
     device_id: deviceId,

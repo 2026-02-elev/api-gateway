@@ -1,5 +1,9 @@
 const mqtt = require('mqtt');
 const { validateMessage } = require('./schemaValidator');
+const { saveTelemetry } = require('../db/telemetryRepository');
+const { saveEvent } = require('../db/eventRepository');
+const { saveHealthReport } = require('../db/healthRepository');
+const { saveDiagnostic } = require('../db/diagnosticsRepository');
 
 const brokerUrl = process.env.MQTT_URL || 'mqtt://localhost:1883';
 
@@ -77,10 +81,84 @@ function handleMessage(topic, buffer) {
     data
   );
 
-  // TODO: Telemetry -> PostgreSQL + InfluxDB
-  // TODO: Events -> PostgreSQL
-  // TODO: Selftest -> PostgreSQL
-  // TODO: Diagnostics -> PostgreSQL
+  // 검증된 Event를 PostgreSQL에 저장
+  if (kind === 'events') {
+    saveEvent(data)
+      .then(result => {
+        if (result) {
+          console.log(`[PostgreSQL] event 저장 성공: ${data.event_id}`);
+        } else {
+          console.log(`[PostgreSQL] 중복 event 무시: ${data.event_id}`);
+        }
+      })
+      .catch(error => {
+        console.error('[PostgreSQL] event 저장 실패:', error.message);
+      });
+  }
+
+  // 검증된 Selftest를 PostgreSQL에 저장
+  if (kind === 'selftest') {
+    saveHealthReport(data)
+      .then(result => {
+        if (result) {
+          console.log(
+            `[PostgreSQL] selftest 저장 성공: ${result.report_hash}`
+          );
+        } else {
+          console.log('[PostgreSQL] 중복 selftest 무시');
+        }
+      })
+      .catch(error => {
+        console.error(
+          '[PostgreSQL] selftest 저장 실패:',
+          error.message
+        );
+      });
+  }
+
+  // 검증된 Diagnostics를 PostgreSQL에 저장
+  if (kind === 'diagnostics') {
+    saveDiagnostic(data)
+      .then(result => {
+        if (result) {
+          console.log(
+            `[PostgreSQL] diagnostics 저장 성공: ${result.diagnostic_hash}`
+          );
+        } else {
+          console.log('[PostgreSQL] 중복 diagnostics 무시');
+        }
+      })
+      .catch(error => {
+        console.error(
+          '[PostgreSQL] diagnostics 저장 실패:',
+          error.message
+        );
+      });
+  }
+
+  // 검증된 Telemetry를 PostgreSQL에 저장
+  if (kind === 'telemetry') {
+    saveTelemetry(data)
+      .then((result) => {
+        if (result) {
+          console.log(
+            `[PostgreSQL] telemetry 저장 성공: ${data.run_id}`
+          );
+        } else {
+          console.log(
+            `[PostgreSQL] 중복 샘플 무시: ${data.run_id}`
+          );
+        }
+      })
+      .catch((error) => {
+        console.error(
+          '[PostgreSQL] telemetry 저장 실패:',
+          error.message
+        );
+      });
+  }
+
+  // TODO: Telemetry -> InfluxDB
   // TODO: 검증된 메시지 -> WebSocket
 }
 
