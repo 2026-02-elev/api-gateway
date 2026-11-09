@@ -3,7 +3,7 @@ const { validateMessage } = require('./schemaValidator');
 const { saveTelemetry } = require('../db/telemetryRepository');
 const { saveEvent } = require('../db/eventRepository');
 const { saveHealthReport } = require('../db/healthRepository');
-const { saveDiagnostic } = require('../db/diagnosticsRepository');
+const { saveDiagnostic } = require('../db/diagnosticRepository');
 
 const brokerUrl = process.env.MQTT_URL || 'mqtt://localhost:1883';
 
