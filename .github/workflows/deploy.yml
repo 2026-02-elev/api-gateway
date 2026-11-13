@@ -1,0 +1,52 @@
+# main 에 병합(push)되면 이미지를 빌드해서 OCI 서버로 보내고 gateway 컨테이너만 교체한다.
+# 서버 쪽 배포 키는 "이미지 받아서 교체"만 할 수 있게 묶여 있다 (/srv/stacks/cellguard/ci_deploy.sh).
+# 필요한 Secrets: OCI_DEPLOY_KEY, OCI_KNOWN_HOSTS, OCI_HOST
+# 수동 실행: Actions 탭 → deploy → Run workflow
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-oci
+  cancel-in-progress: false
+
+env:
+  SERVICE: gateway
+  IMAGE: cellguard-gateway:latest
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 이미지 빌드 (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: ${{ env.IMAGE }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: OCI 서버로 전송 → 컨테이너 교체
+        env:
+          OCI_DEPLOY_KEY: ${{ secrets.OCI_DEPLOY_KEY }}
+          OCI_KNOWN_HOSTS: ${{ secrets.OCI_KNOWN_HOSTS }}
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$OCI_DEPLOY_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$OCI_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          docker save "$IMAGE" | gzip -1 | \
+            ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=30 \
+                "$OCI_HOST" deploy "$SERVICE"
