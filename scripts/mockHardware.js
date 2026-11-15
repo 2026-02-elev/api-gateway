@@ -45,6 +45,7 @@ function createTelemetry() {
 
   return {
     schema_version: 'normalized_sample_v1',
+    record_status: 'OK',  // 추가
     source: 'synthetic',
 
     device_id: deviceId,
@@ -199,6 +200,14 @@ client.on('connect', () => {
 
     // publish('telemetry', invalidData);
   }, 1000);
+
+  // 중복 메시지 테스트
+  // const telemetry = createTelemetry();
+
+  // publish('telemetry', telemetry);
+  // publish('telemetry', telemetry);
+
+  console.log('[TEST] 동일 telemetry 2회 발행 완료');
 });
 
 client.on('offline', () => {

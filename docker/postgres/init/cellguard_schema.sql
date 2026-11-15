@@ -1,0 +1,204 @@
+-- =====================================================================
+-- CellGuard DB 스키마 v1 (PostgreSQL 14 이상)
+-- 실행: psql -v ON_ERROR_STOP=1 -d cellguard -f cellguard_schema.sql
+--
+-- 기본 원칙
+--  - 시간 컬럼은 전부 UTC 기준 TIMESTAMPTZ.
+--  - MQTT로 받은 JSON 원본은 payload(JSONB)에 통째로 저장한다.
+--    (AI 학습/재현용이라 필드 하나도 버리지 않음. JSON 필드마다 컬럼 만들지 말 것)
+--  - 조회에 자주 쓰는 값만 별도 컬럼으로 뽑아둠.
+--  - JSON 형식 검증은 게이트웨이에서 JSON Schema로 한다. 여기 CHECK는 최소한의 안전장치.
+--  - 자동 삭제(보관기간) 없음.
+--
+-- MQTT 토픽 → 저장 테이블
+--  cellguard/v1/{device_id}/telemetry   → telemetry_samples (+ InfluxDB)
+--  cellguard/v1/{device_id}/events      → fault_events
+--  cellguard/v1/{device_id}/selftest    → health_reports
+--  cellguard/v1/{device_id}/diagnostics → diagnostic_records
+-- =====================================================================
+
+CREATE SCHEMA IF NOT EXISTS cellguard;
+
+
+-- ---------------------------------------------------------------------
+-- devices : 측정 장비(Nano/Pi) 목록
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.devices (
+    device_id          TEXT PRIMARY KEY,                  -- 장비 ID (MQTT 토픽의 {device_id})
+    hardware_revision  TEXT,                              -- 하드웨어 리비전
+    firmware_version   TEXT,                              -- 펌웨어 버전
+    metadata           JSONB NOT NULL DEFAULT '{}'::jsonb, -- 기타 정보 (자유 형식)
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(), -- 최초 등록 시각
+    last_seen_at       TIMESTAMPTZ,                       -- 마지막으로 데이터 받은 시각
+    CONSTRAINT devices_metadata_object CHECK (jsonb_typeof(metadata) = 'object')
+);
+
+
+-- ---------------------------------------------------------------------
+-- packs : 배터리 팩 (셀 4개짜리 고정)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.packs (
+    pack_id       TEXT PRIMARY KEY,                                 -- 팩 ID
+    cell_count    SMALLINT NOT NULL DEFAULT 4 CHECK (cell_count = 4), -- 셀 개수 (항상 4)
+    metadata      JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT packs_metadata_object CHECK (jsonb_typeof(metadata) = 'object')
+);
+
+
+-- ---------------------------------------------------------------------
+-- runs : 실험 1회 단위 (어떤 장비로, 어떤 팩을, 어떤 시나리오로 돌렸는지)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.runs (
+    run_id            TEXT PRIMARY KEY,                              -- 실험 ID (전역 유일해야 함)
+    device_id         TEXT NOT NULL REFERENCES cellguard.devices(device_id),
+    pack_id           TEXT NOT NULL REFERENCES cellguard.packs(pack_id),
+    scenario_id       TEXT NOT NULL,                                 -- 시나리오 ID
+    -- 데이터 출처: synthetic(합성) / measured(실측) / mixed(섞임)
+    -- 주의: 실측 run 하나 안에 정상 구간과 고장주입 구간이 섞일 수 있음.
+    --       첫 샘플의 source만 보고 run 전체 출처를 정하면 안 됨.
+    --       샘플별 source는 telemetry_samples.payload 안에 있음.
+    source_group      TEXT CHECK (source_group IN ('synthetic','measured','mixed')),
+    first_sample_at   TIMESTAMPTZ,                                   -- 첫 샘플 시각
+    last_sample_at    TIMESTAMPTZ,                                   -- 마지막 샘플 시각
+    -- 진행 상태: OPEN(진행 중) / FINISHED(정상 종료) / ABORTED(중단)
+    status            TEXT NOT NULL DEFAULT 'OPEN'
+                      CHECK (status IN ('OPEN','FINISHED','ABORTED')),
+    metadata          JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT runs_metadata_object CHECK (jsonb_typeof(metadata) = 'object'),
+    CONSTRAINT runs_time_order CHECK (last_sample_at IS NULL OR
+                                      first_sample_at IS NULL OR
+                                      last_sample_at >= first_sample_at)
+);
+-- 장비별 최근 실험 조회용
+CREATE INDEX IF NOT EXISTS runs_device_created_idx
+    ON cellguard.runs(device_id, created_at DESC);
+
+
+-- ---------------------------------------------------------------------
+-- telemetry_samples : 1Hz 측정 샘플 원본 (normalized_sample_v1)
+--   - 학습/재현용 원본 보관소. 받은 JSON을 payload에 그대로 저장.
+--   - 같은 샘플을 InfluxDB(cellguard_telemetry)에도 넣음 → 대시보드용.
+--   - 중복 판단 키: (run_id, sample_at). 같은 키가 또 오면 덮어쓰지 말고 무시.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.telemetry_samples (
+    run_id             TEXT NOT NULL REFERENCES cellguard.runs(run_id),
+    sample_at          TIMESTAMPTZ NOT NULL,          -- 샘플 시각 (payload.timestamp_utc)
+    -- OK(정상 수신) / MISSING_TELEMETRY(그 1초 슬롯 데이터 누락)
+    record_status      TEXT NOT NULL
+                       CHECK (record_status IN ('OK','MISSING_TELEMETRY')),
+    payload            JSONB NOT NULL,                -- 받은 JSON 전체
+    received_at        TIMESTAMPTZ NOT NULL DEFAULT now(), -- 서버 수신 시각
+    -- InfluxDB 쓰기 성공한 시각. NULL이면 아직 Influx에 안 들어간 것 → 재시도 대상
+    influx_synced_at   TIMESTAMPTZ,
+    PRIMARY KEY (run_id, sample_at),
+    CONSTRAINT telemetry_payload_object CHECK (jsonb_typeof(payload) = 'object'),
+    CONSTRAINT telemetry_schema_version CHECK
+        (payload->>'schema_version' = 'normalized_sample_v1'),
+    -- 컬럼 값과 payload 안의 값이 서로 맞아야 함
+    CONSTRAINT telemetry_run_matches CHECK (payload->>'run_id' = run_id),
+    CONSTRAINT telemetry_status_matches CHECK (payload->>'record_status' = record_status)
+);
+-- Influx 미반영 샘플만 빠르게 찾기 위한 부분 인덱스
+CREATE INDEX IF NOT EXISTS telemetry_pending_influx_idx
+    ON cellguard.telemetry_samples(received_at)
+    WHERE influx_synced_at IS NULL;
+
+
+-- ---------------------------------------------------------------------
+-- fault_events : 고장 주입/트립 등 이벤트 (fault_event_v1)
+--   - 자주 쓰는 값은 컬럼으로, 나머지(근거 데이터 등)는 payload에.
+--   - 중복 판단 키: event_id
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.fault_events (
+    event_id       TEXT PRIMARY KEY,               -- 이벤트 ID (수집기가 생성, 전역 유일)
+    -- runs FK 일부러 안 걸었음: BOOT 같은 이벤트는 첫 샘플보다 먼저 올 수 있어서
+    run_id         TEXT NOT NULL,
+    occurred_at    TIMESTAMPTZ NOT NULL,           -- 이벤트 발생 시각
+    -- 이벤트 종류
+    --   REQUESTED(고장 요청) → COMMANDED(명령 전송) → APPLIED(적용됨)
+    --   → OBSERVABLE(측정값에 나타남) → RELEASED(해제)
+    --   TRIPPED(보호 동작) / RESET(리셋) / BOOT(부팅) / FAULT_REJECTED(요청 거부)
+    event_type     TEXT NOT NULL CHECK (event_type IN
+                       ('REQUESTED','COMMANDED','APPLIED','OBSERVABLE',
+                        'RELEASED','TRIPPED','RESET','BOOT','FAULT_REJECTED')),
+    -- 고장 종류: NONE / ESR(내부저항) / LEAK(누설) / HEAT(발열)
+    --            / SENSOR(센서) / UART / I2C(통신)
+    fault_type     TEXT NOT NULL CHECK (fault_type IN
+                       ('NONE','ESR','LEAK','HEAT','SENSOR','UART','I2C')),
+    cell_id        SMALLINT CHECK (cell_id BETWEEN 1 AND 4), -- 대상 셀 번호 (팩 전체면 NULL)
+    payload        JSONB NOT NULL,                 -- 받은 JSON 전체
+    received_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT event_payload_object CHECK (jsonb_typeof(payload) = 'object'),
+    CONSTRAINT event_schema_version CHECK
+        (payload->>'schema_version' = 'fault_event_v1'),
+    CONSTRAINT event_id_matches CHECK (payload->>'event_id' = event_id),
+    CONSTRAINT event_run_matches CHECK (payload->>'run_id' = run_id)
+);
+-- 실험별 이벤트 타임라인 조회용
+CREATE INDEX IF NOT EXISTS fault_events_run_time_idx
+    ON cellguard.fault_events(run_id, occurred_at);
+-- 종류별 최근 이벤트 조회용 (예: 최근 TRIPPED 목록)
+CREATE INDEX IF NOT EXISTS fault_events_type_time_idx
+    ON cellguard.fault_events(event_type, occurred_at DESC);
+
+
+-- ---------------------------------------------------------------------
+-- health_reports : 장비 자가진단 결과 (selftest_report_v1)
+--   - 아직 JSON Schema가 확정 안 됨 → 원본 그대로 payload에 저장.
+--   - 중복 판단 키: report_hash = JSON을 정규화(canonical)한 바이트의 SHA-256 (게이트웨이가 계산)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.health_reports (
+    report_hash     CHAR(64) PRIMARY KEY,          -- SHA-256 hex (64자)
+    device_id       TEXT NOT NULL REFERENCES cellguard.devices(device_id),
+    run_id          TEXT,                          -- 실험 중 진단이면 run ID, 아니면 NULL
+    started_at      TIMESTAMPTZ NOT NULL,          -- 진단 시작 시각
+    finished_at     TIMESTAMPTZ,                   -- 진단 종료 시각
+    result          TEXT NOT NULL CHECK (result IN ('PASS','WARN','FAIL')), -- 통과/경고/실패
+    payload         JSONB NOT NULL,
+    received_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT health_payload_object CHECK (jsonb_typeof(payload) = 'object'),
+    CONSTRAINT health_schema_version CHECK
+        (payload->>'schema_version' = 'selftest_report_v1')
+);
+-- 장비별 최근 진단 조회용
+CREATE INDEX IF NOT EXISTS health_reports_device_time_idx
+    ON cellguard.health_reports(device_id, started_at DESC);
+
+
+-- ---------------------------------------------------------------------
+-- diagnostic_records : 기타 진단 로그
+--   - 형식 미확정. 센서 필드 같은 걸 임의로 가정하지 말고 payload 그대로 저장.
+--   - 중복 판단 키: diagnostic_hash = SHA-256(device_id + 정규화된 JSON)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.diagnostic_records (
+    diagnostic_hash  CHAR(64) PRIMARY KEY,
+    device_id        TEXT NOT NULL REFERENCES cellguard.devices(device_id),
+    run_id           TEXT,
+    occurred_at      TIMESTAMPTZ,
+    kind             TEXT NOT NULL DEFAULT 'UNKNOWN', -- 진단 종류 (정해진 값 없음)
+    payload          JSONB NOT NULL,
+    received_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT diagnostic_payload_object CHECK (jsonb_typeof(payload) = 'object')
+);
+CREATE INDEX IF NOT EXISTS diagnostics_device_time_idx
+    ON cellguard.diagnostic_records(device_id, received_at DESC);
+
+
+-- ---------------------------------------------------------------------
+-- raw_artifacts : 원시 로그 파일(UART/INA219 JSONL 등)의 "위치 목록"
+--   - 파일 내용은 여기 안 들어감. 파일은 스토리지에 먼저 올리고 여기엔 경로·해시만 기록.
+--   - (선택 테이블)
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.raw_artifacts (
+    sha256_hex   CHAR(64) PRIMARY KEY,             -- 파일 SHA-256
+    run_id       TEXT,
+    -- 파일 종류: raw(UART 원시) / ina219(전류센서) / samples / events
+    --            / diagnostics / import_report / other
+    kind         TEXT NOT NULL CHECK (kind IN
+                 ('raw','ina219','samples','events','diagnostics','import_report','other')),
+    storage_uri  TEXT NOT NULL,                    -- 저장 위치 (예: s3://..., file://...)
+    size_bytes   BIGINT NOT NULL CHECK (size_bytes >= 0),
+    stored_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
