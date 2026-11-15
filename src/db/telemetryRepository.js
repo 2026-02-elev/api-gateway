@@ -1,3 +1,4 @@
+// Postgres에 Telemetry 데이터를 저장하는 Repository
 
 const db = require('./postgres');
 
@@ -44,7 +45,7 @@ async function saveTelemetry(data) {
     `, [
       data.run_id,
       data.timestamp_utc,
-      'OK',  // record_status를 'OK'로 설정
+      data.record_status ?? 'OK',  // record_status를 'OK'로 설정
       JSON.stringify(data)
     ]);
 

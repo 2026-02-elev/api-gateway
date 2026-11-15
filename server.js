@@ -1,6 +1,7 @@
 const express = require('express');
 const { startMqtt } = require('./src/mqtt/mqttClient');
 const db = require('./src/db/postgres');
+const { retryUnsyncedTelemetry } = require('./src/db/influxTelemetryRepository');
 
 const app = express();
 const PORT = 3000;
@@ -15,11 +16,32 @@ async function checkDatabase() {
   }
 }
 
+// InfluxDB 미동기화 데이터 재시도
+let retryRunning = false;
+
+async function runRetry() {
+  if (retryRunning) return;
+
+  retryRunning = true;
+
+  try {
+    await retryUnsyncedTelemetry();
+  } catch (error) {
+    console.error('[InfluxDB] 재동기화 오류:', error.message);
+  } finally {
+    retryRunning = false;
+  }
+}
+
 // MQTT 연결 시작
 startMqtt();
 
 // PostgreSQL 연결 확인
 checkDatabase();
+
+// 30초마다 자동으로 미동기화 데이터 재동기화
+// 기존 테스트 데이터 삭제 후 활성화
+setInterval(runRetry, 30000);
 
 app.get('/health', (req, res) => {
   res.json({

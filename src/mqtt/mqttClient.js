@@ -4,6 +4,7 @@ const { saveTelemetry } = require('../db/telemetryRepository');
 const { saveEvent } = require('../db/eventRepository');
 const { saveHealthReport } = require('../db/healthRepository');
 const { saveDiagnostic } = require('../db/diagnosticRepository');
+const { saveInfluxTelemetry } = require('../db/influxTelemetryRepository');
 
 const brokerUrl = process.env.MQTT_URL || 'mqtt://localhost:1883';
 
@@ -17,6 +18,9 @@ const KINDS = [
 const TOPICS = KINDS.map(
   (kind) => `cellguard/v1/+/${kind}`
 );
+
+// Mosquitto 중복 수신 여부 확인을 위한 값
+const receivedCounts = new Map();
 
 function handleMessage(topic, buffer) {
   const parts = topic.split('/');
@@ -137,28 +141,38 @@ function handleMessage(topic, buffer) {
   }
 
   // 검증된 Telemetry를 PostgreSQL에 저장
+  // PostgreSQL 저장 성공 시 InfluxDB에도 저장
   if (kind === 'telemetry') {
+    // 중복 메시지 수신 여부 확인
+    const key = `${data.run_id}|${data.timestamp_utc}`;
+    const count = (receivedCounts.get(key) || 0) + 1;
+
+    receivedCounts.set(key, count);
+
+    console.log(`[TEST] telemetry 수신 횟수: ${count} (${key})`);
+
     saveTelemetry(data)
-      .then((result) => {
+      .then(async (result) => {
         if (result) {
-          console.log(
-            `[PostgreSQL] telemetry 저장 성공: ${data.run_id}`
-          );
+          console.log(`[PostgreSQL] telemetry 저장 성공: ${data.run_id}`);
+        
+          // 신규 telemetry만 InfluxDB에 저장
+          // 중복 메시지는 무시하고, 미동기화 데이터는 별도 복구 작업에서 처리
+          try {
+            await saveInfluxTelemetry(data);
+            console.log(`[InfluxDB] telemetry 저장 성공: ${data.run_id}`);
+          } catch (error) {
+            console.error('[InfluxDB] telemetry 저장 실패:', error.message);
+          }
         } else {
-          console.log(
-            `[PostgreSQL] 중복 샘플 무시: ${data.run_id}`
-          );
+          console.log(`[PostgreSQL] 중복 샘플: ${data.run_id}`);
         }
       })
       .catch((error) => {
-        console.error(
-          '[PostgreSQL] telemetry 저장 실패:',
-          error.message
-        );
+        console.error('[PostgreSQL] telemetry 저장 실패:', error.message);
       });
   }
 
-  // TODO: Telemetry -> InfluxDB
   // TODO: 검증된 메시지 -> WebSocket
 }
 
