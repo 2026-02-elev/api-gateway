@@ -4,6 +4,7 @@ const addFormats = require('ajv-formats');
 const schemas = {
   telemetry: require('../../schemas/normalized_sample_v1.schema.json'),
   events: require('../../schemas/fault_event_v1.schema.json'),
+  ai_prediction: require('../../schemas/ai_prediction_v1.schema.json'),
   selftest: require('../../schemas/selftest_report_v1.schema.json'),
   diagnostics: require('../../schemas/diagnostic_record_v1.schema.json'),
 };
@@ -19,12 +20,17 @@ const validators = Object.fromEntries(
 );
 
 function validateMessage(kind, data) {
-  const validate = validators[kind];
+  const schemaKind = 
+    kind === 'events' && data?.schema_version === 'ai_prediction_v1'
+      ? 'ai_prediction'
+      : kind; 
+
+  const validate = validators[schemaKind];
 
   if (!validate) {
     return {
       valid: false,
-      errors: [`Unsupported message type: ${kind}`],
+      errors: [`Unsupported message type: ${schemaKind}`],
     };
   }
 

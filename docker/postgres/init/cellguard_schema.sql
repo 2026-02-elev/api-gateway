@@ -318,3 +318,44 @@ CREATE INDEX IF NOT EXISTS ota_deployments_device_time_idx
 -- 모델별 배포 결과 조회
 CREATE INDEX IF NOT EXISTS ota_deployments_model_time_idx
     ON cellguard.ota_deployments(model_version, deployed_at DESC);
+
+
+
+-- ------------------------------------------------------------------------------
+-- edge_ai_results : 엣지 AI 이상 판정 결과
+--  - 중복 판단 키: prediction_id
+--  - 원본 메시지를 payload에 JSONB로 보존 (이상 여부, 이상 점수, 예측 고장 종류 등)
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.edge_ai_results (
+    prediction_id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL
+        REFERENCES cellguard.devices(device_id),
+    run_id TEXT NOT NULL,
+    predicted_at TIMESTAMPTZ NOT NULL,
+    model_version TEXT NOT NULL,
+    is_anomaly BOOLEAN NOT NULL,
+    anomaly_score DOUBLE PRECISION NOT NULL
+        CHECK (anomaly_score BETWEEN 0 AND 1),
+    predicted_fault_type TEXT
+        CHECK (predicted_fault_type IN (
+            'NONE', 'ESR', 'LEAK', 'HEAT',
+            'SENSOR', 'UART', 'I2C'
+        )),
+    payload JSONB NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT edge_ai_payload_object
+        CHECK (jsonb_typeof(payload) = 'object'),
+    CONSTRAINT edge_ai_schema_version
+        CHECK (payload->>'schema_version' = 'ai_prediction_v1'),
+    CONSTRAINT edge_ai_prediction_id_matches
+        CHECK (payload->>'prediction_id' = prediction_id),
+    CONSTRAINT edge_ai_device_id_matches
+        CHECK (payload->>'device_id' = device_id)
+);
+
+CREATE INDEX IF NOT EXISTS edge_ai_results_run_time_idx
+    ON cellguard.edge_ai_results(run_id, predicted_at DESC);
+
+CREATE INDEX IF NOT EXISTS edge_ai_results_device_time_idx
+    ON cellguard.edge_ai_results(device_id, predicted_at DESC);
