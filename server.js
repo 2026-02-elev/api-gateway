@@ -2,8 +2,19 @@ const express = require('express');
 const { startMqtt } = require('./src/mqtt/mqttClient');
 const db = require('./src/db/postgres');
 const { retryUnsyncedTelemetry } = require('./src/db/influxTelemetryRepository');
+const aiDataRoutes = require('./src/routes/aiDataRoutes');
+const aiResultRoutes = require('./src/routes/aiResultRoutes');
+const modelRoutes = require('./src/routes/modelRoutes');
+const otaRoutes = require('./src/routes/otaRoutes');
 
 const app = express();
+
+app.use(express.json({ limit: '1mb' }));
+
+app.use('/api/v1', aiDataRoutes);
+app.use('/api/v1', aiResultRoutes);
+app.use('/api/v1', modelRoutes);
+app.use('/api/v1', otaRoutes);
 const PORT = 3000;
 
 // PostgreSQL 연결 확인 함수

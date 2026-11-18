@@ -1,0 +1,20 @@
+{
+  "schema_version": "ai_result_v1",
+  "result_id": "ai-test-001",
+  "run_id": "mock-run-001",
+  "device_id": "device001",
+  "model_version": "v1.0.0",
+  "analyzed_at": "2026-11-17T13:00:00Z",
+  "results": {
+    "degradation_trend": {
+      "score": 0.15
+    },
+    "rul": {
+      "value": 120,
+      "unit": "cycles"
+    },
+    "autoencoder": {
+      "anomaly_score": 0.08
+    }
+  }
+}

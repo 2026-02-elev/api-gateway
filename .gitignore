@@ -2,3 +2,7 @@ node_modules/
 .env
 .env.*
 !.env.example
+
+# Upload AI models
+# Gateway를 Docker로 배포한다면 이 디렉터리를 볼륨으로 연결
+storage/
