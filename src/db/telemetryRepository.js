@@ -1,4 +1,4 @@
-// Postgres에 Telemetry 데이터를 저장하는 Repository
+// Postgres에 Telemetry 데이터를 저장·조회하는 Repository
 
 const db = require('./postgres');
 

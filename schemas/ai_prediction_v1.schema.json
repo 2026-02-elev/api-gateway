@@ -1,0 +1,55 @@
+
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cellguard.local/schemas/ai_prediction_v1.schema.json",
+  "title": "CellGuard edge AI prediction v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "prediction_id",
+    "device_id",
+    "run_id",
+    "predicted_at",
+    "model_version",
+    "is_anomaly",
+    "anomaly_score"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "ai_prediction_v1"
+    },
+    "prediction_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "device_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "predicted_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "model_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "is_anomaly": {
+      "type": "boolean"
+    },
+    "anomaly_score": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "predicted_fault_type": {
+      "type": ["string", "null"],
+      "enum": ["NONE", "ESR", "LEAK", "HEAT", "SENSOR", "UART", "I2C", null]
+    }
+  },
+  "additionalProperties": true
+}

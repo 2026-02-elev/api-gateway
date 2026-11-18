@@ -35,3 +35,9 @@ async function writePoint(point) {
 }
 
 module.exports = { Point, writePoint };
+
+// InfluxDB Flux 조회 클라이언트
+const queryApi = new InfluxDB({ url, token }).getQueryApi(org);
+
+module.exports.queryApi = queryApi;
+module.exports.bucket = bucket;

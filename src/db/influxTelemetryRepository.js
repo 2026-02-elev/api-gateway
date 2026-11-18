@@ -1,4 +1,4 @@
-// InfluxDB에 Telemetry 데이터를 저장하는 Repository
+// InfluxDB에 Telemetry 데이터를 저장·조회하는 Repository
 
 const { Point, writePoint } = require('./influx');
 const db = require('./postgres');
@@ -147,3 +147,96 @@ module.exports = {
   saveInfluxTelemetry, 
   retryUnsyncedTelemetry, 
 };
+
+
+// 서버 AI 분석, 예측용 센서 시계열 데이터 조회
+// Flux pivot으로 각 시각의 필드를 한 행으로 변환
+const { queryApi, bucket } = require('./influx');
+
+function fluxString(value) {
+  return JSON.stringify(value);
+}
+
+async function getTelemetryForAi({ deviceId, runId, start, end, limit }) {
+  const filters = [
+    'r._measurement == "cellguard_telemetry"',
+    ...(deviceId ? [`r.device_id == ${fluxString(deviceId)}`] : []),
+    ...(runId ? [`r.run_id == ${fluxString(runId)}`] : []),
+  ].join(' and ');
+
+  const flux = `from(bucket: ${fluxString(bucket)})
+    |> range(start: time(v: ${fluxString(start)}), stop: time(v: ${fluxString(end)}))
+    |> filter(fn: (r) => ${filters})
+    |> pivot(
+      rowKey: ["_time", "device_id", "pack_id", "run_id"],
+      columnKey: ["_field"],
+      valueColumn: "_value"
+    )
+    |> group()
+    |> sort(columns: ["_time"], desc: false)
+    |> limit(n: ${limit})`;
+
+  const rows = await queryApi.collectRows(flux);
+
+  return rows.map(r => {
+    const voltage = [1, 2, 3, 4].map(
+      i => r[`cell${i}_voltage_v`] ?? null
+    );
+
+    const temperature = [1, 2, 3, 4].map(
+      i => r[`cell${i}_temperature_c`] ?? null
+    );
+
+    const tq = [1, 2, 3, 4].map(
+      i => r[`cell${i}_temperature_quality`] ?? 'MISSING'
+    );
+
+    const vq = r.voltage_quality ?? 'MISSING';
+    const cq = r.current_quality ?? 'MISSING';
+
+    const validVoltages = voltage.filter(
+      v => typeof v === 'number' && Number.isFinite(v)
+    );
+
+    const spread = validVoltages.length === 4
+      ? Math.max(...validVoltages) - Math.min(...validVoltages)
+      : null;
+
+    // 판정 기준 확인 필요
+    const suspectZero = voltage.some(v => v === 0);
+
+    // 판정 기준 확인 필요
+    const measurementValid =
+      r.record_status !== 'MISSING_TELEMETRY' &&
+      vq === 'VALID' &&
+      tq.every(q => q === 'VALID') &&
+      cq === 'VALID' &&
+      voltage.every(v => v !== null) &&
+      temperature.every(v => v !== null) &&
+      r.pack_current_a !== null &&
+      r.pack_current_a !== undefined &&
+      !suspectZero;
+
+    return {
+      device_id: r.device_id,
+      pack_id: r.pack_id,
+      run_id: r.run_id,
+      timestamp_utc: r._time,
+      features: {
+        cell_voltage_v: voltage,
+        cell_temperature_c: temperature,
+        pack_current_a: r.pack_current_a ?? null,
+        cell_voltage_spread_v: spread,
+        quality: {
+          measurement_valid: measurementValid,
+          voltage_quality: vq,
+          temperature_quality: tq,
+          current_quality: cq,
+          suspect_zero_voltage: suspectZero,
+        },
+      },
+    };
+  });
+}
+
+module.exports.getTelemetryForAi = getTelemetryForAi;

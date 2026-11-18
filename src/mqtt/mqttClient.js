@@ -5,6 +5,7 @@ const { saveEvent } = require('../db/eventRepository');
 const { saveHealthReport } = require('../db/healthRepository');
 const { saveDiagnostic } = require('../db/diagnosticRepository');
 const { saveInfluxTelemetry } = require('../db/influxTelemetryRepository');
+const { saveEdgeAiResult } = require('../db/edgeAiRepository');
 
 const brokerUrl = process.env.MQTT_URL || 'mqtt://localhost:1883';
 
@@ -13,6 +14,7 @@ const KINDS = [
   'events',
   'selftest',
   'diagnostics',
+  'ai_prediction',
 ];
 
 const TOPICS = KINDS.map(
@@ -85,20 +87,44 @@ function handleMessage(topic, buffer) {
     data
   );
 
-  // 검증된 Event를 PostgreSQL에 저장
+  
+  // 검증된 Events 메시지를 schema_version에 따라 저장
   if (kind === 'events') {
-    saveEvent(data)
-      .then(result => {
-        if (result) {
-          console.log(`[PostgreSQL] event 저장 성공: ${data.event_id}`);
-        } else {
-          console.log(`[PostgreSQL] 중복 event 무시: ${data.event_id}`);
-        }
-      })
-      .catch(error => {
-        console.error('[PostgreSQL] event 저장 실패:', error.message);
-      });
+    if (data.schema_version === 'fault_event_v1') {
+      saveEvent(data)
+        .then(result => {
+          if (result) {
+            console.log(`[PostgreSQL] event 저장 성공: ${data.event_id}`);
+          } else {
+            console.log(`[PostgreSQL] 중복 event 무시: ${data.event_id}`);
+          }
+        })
+        .catch(error => {
+          console.error('[PostgreSQL] event 저장 실패:', error.message);
+        });
+
+    } else if (data.schema_version === 'ai_prediction_v1') {
+      saveEdgeAiResult(data)
+        .then(result => {
+          if (result) {
+            console.log(
+              `[PostgreSQL] AI 판정 저장 성공: ${data.prediction_id}`
+            );
+          } else {
+            console.log(
+              `[PostgreSQL] 중복 AI 판정 무시: ${data.prediction_id}`
+            );
+          }
+        })
+        .catch(error => {
+          console.error(
+            '[PostgreSQL] AI 판정 저장 실패:',
+            error.message
+          );
+        });
+    }
   }
+
 
   // 검증된 Selftest를 PostgreSQL에 저장
   if (kind === 'selftest') {

@@ -202,3 +202,160 @@ CREATE TABLE IF NOT EXISTS cellguard.raw_artifacts (
     size_bytes   BIGINT NOT NULL CHECK (size_bytes >= 0),
     stored_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+
+-- ---------------------------------------------------------------------
+-- ai_results : 서버 AI 분석 결과 (ai_result_v1)
+--   - 서버 AI가 계산한 열화 추세, RUL, 오토인코더 분석 결과를 저장.
+--   - 분석 결과 원본 JSON은 payload에 통째로 저장.
+--     (AI 결과 필드가 확정되지 않았으므로 개별 컬럼으로 분리하지 않음)
+--   - 자주 조회하는 장비 ID, 실험 ID, 모델 버전, 분석 시각만 별도 컬럼으로 저장.
+--   - 중복 판단 키: result_id. 같은 결과가 다시 오면 덮어쓰지 않고 무시.
+--   - run_id는 선택 값. 실험 단위가 아닌 장비 분석 결과도 저장 가능.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.ai_results (
+    result_id       TEXT PRIMARY KEY,               -- AI 분석 결과 ID (전역 유일)
+    run_id          TEXT,                           -- 분석 대상 실험 ID (없으면 NULL)
+    device_id       TEXT NOT NULL
+                    REFERENCES cellguard.devices(device_id), -- 분석 대상 장비 ID
+    model_version   TEXT NOT NULL,                  -- 분석에 사용한 AI 모델 버전
+    analyzed_at     TIMESTAMPTZ NOT NULL,           -- AI 분석 수행 시각
+    payload         JSONB NOT NULL,                 -- AI 분석 결과 JSON 전체
+    received_at     TIMESTAMPTZ NOT NULL DEFAULT now(), -- Gateway 수신 시각
+
+    -- JSON 객체 형식 및 스키마 버전 확인
+    CONSTRAINT ai_result_payload_object
+        CHECK (jsonb_typeof(payload) = 'object'),
+    CONSTRAINT ai_result_schema_version
+        CHECK (payload->>'schema_version' = 'ai_result_v1'),
+
+    -- 별도 컬럼과 payload 안의 식별자가 일치해야 함
+    CONSTRAINT ai_result_id_matches
+        CHECK (payload->>'result_id' = result_id),
+    CONSTRAINT ai_result_device_matches
+        CHECK (payload->>'device_id' = device_id),
+    CONSTRAINT ai_result_model_matches
+        CHECK (payload->>'model_version' = model_version)
+);
+
+-- 장비별 최근 AI 분석 결과 조회용
+CREATE INDEX IF NOT EXISTS ai_results_device_time_idx
+    ON cellguard.ai_results(device_id, analyzed_at DESC);
+
+-- 실험별 AI 분석 결과 조회용
+CREATE INDEX IF NOT EXISTS ai_results_run_time_idx
+    ON cellguard.ai_results(run_id, analyzed_at DESC);
+
+
+-- ---------------------------------------------------------------------
+-- models : MLOps 학습 모델 등록 정보 (model_metadata_v1)
+--   - MLOps가 학습 완료한 AI 모델의 버전 및 파일 정보를 저장.
+--   - 모델 파일 자체는 DB에 저장하지 않고 별도 스토리지에 보관.
+--   - 자주 조회하는 버전, 파일 경로, 해시, 크기만 별도 컬럼으로 저장.
+--   - 기타 모델 정보(학습 설정, 성능 지표 등)는 metadata에 JSONB로 저장.
+--   - 중복 판단 키: model_version. 동일 버전은 다시 등록할 수 없음.
+--   - 모델 등록과 실제 엣지 배포는 별개. 배포 성공 여부는 OTA에서 관리.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.models (
+    model_version   TEXT PRIMARY KEY,             -- 모델 버전 (예: v1.0.0)
+    filename        TEXT NOT NULL,                -- 원본 모델 파일명
+    storage_uri     TEXT NOT NULL UNIQUE,         -- 서버 내 모델 파일 상대 경로
+    sha256_hex      CHAR(64) NOT NULL,            -- 모델 파일 SHA-256
+    size_bytes      BIGINT NOT NULL
+                    CHECK (size_bytes > 0),       -- 모델 파일 크기 (byte)
+    metadata        JSONB NOT NULL DEFAULT '{}'::jsonb, -- 모델 학습 정보 및 성능 지표
+    registered_at   TIMESTAMPTZ NOT NULL DEFAULT now(), -- Gateway 등록 시각
+
+    CONSTRAINT models_metadata_object
+        CHECK (jsonb_typeof(metadata) = 'object')
+);
+
+-- 최신 등록 모델 조회용
+CREATE INDEX IF NOT EXISTS models_registered_idx
+    ON cellguard.models(registered_at DESC, model_version DESC);
+
+
+-- ---------------------------------------------------------------------
+-- ota_deployments : 엣지 AI 모델 적용 결과 (ota_deployment_v1)
+--   - 엣지 OTA 에이전트가 보고한 모델 적용 결과를 저장.
+--   - 적용 성공, 실패, 롤백 여부를 기록.
+--   - 적용 대상 모델은 models 테이블의 model_version을 참조.
+--   - 중복 판단 키: deployment_id. 동일 보고는 중복 저장하지 않음.
+--   - 원본 보고 메시지는 payload에 JSONB로 보존.
+--   - 모델 적용 자체는 엣지에서 수행하며 Gateway는 결과만 저장.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.ota_deployments (
+    deployment_id       TEXT PRIMARY KEY,             -- 배포 시도 고유 ID
+    device_id           TEXT NOT NULL
+                        REFERENCES cellguard.devices(device_id), -- 엣지 장비 ID
+    model_version       TEXT NOT NULL
+                        REFERENCES cellguard.models(model_version), -- 적용 대상 모델
+    previous_version    TEXT,                         -- 적용 전 모델 버전
+    -- 적용 결과: success(새 모델 적용 성공) / failed(모델 적용 실패) / rolled_back(문제 발생 후 이전 모델로 롤백)
+    status              TEXT NOT NULL
+                        CHECK (status IN ('success', 'failed', 'rolled_back')),
+    deployed_at         TIMESTAMPTZ NOT NULL,          -- 적용 결과 발생 시각
+    error_message       TEXT,                         -- 실패 또는 롤백 사유
+    payload             JSONB NOT NULL,               -- 원본 결과 보고 JSON
+    received_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT ota_payload_object
+        CHECK (jsonb_typeof(payload) = 'object'),
+    CONSTRAINT ota_schema_version
+        CHECK (payload->>'schema_version' = 'ota_deployment_v1'),
+    CONSTRAINT ota_deployment_id_matches
+        CHECK (payload->>'deployment_id' = deployment_id),
+    CONSTRAINT ota_device_id_matches
+        CHECK (payload->>'device_id' = device_id),
+    CONSTRAINT ota_model_version_matches
+        CHECK (payload->>'model_version' = model_version)
+);
+
+-- 장비별 배포 이력 조회
+CREATE INDEX IF NOT EXISTS ota_deployments_device_time_idx
+    ON cellguard.ota_deployments(device_id, deployed_at DESC);
+
+-- 모델별 배포 결과 조회
+CREATE INDEX IF NOT EXISTS ota_deployments_model_time_idx
+    ON cellguard.ota_deployments(model_version, deployed_at DESC);
+
+
+
+-- ------------------------------------------------------------------------------
+-- edge_ai_results : 엣지 AI 이상 판정 결과
+--  - 중복 판단 키: prediction_id
+--  - 원본 메시지를 payload에 JSONB로 보존 (이상 여부, 이상 점수, 예측 고장 종류 등)
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.edge_ai_results (
+    prediction_id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL
+        REFERENCES cellguard.devices(device_id),
+    run_id TEXT NOT NULL,
+    predicted_at TIMESTAMPTZ NOT NULL,
+    model_version TEXT NOT NULL,
+    is_anomaly BOOLEAN NOT NULL,
+    anomaly_score DOUBLE PRECISION NOT NULL
+        CHECK (anomaly_score BETWEEN 0 AND 1),
+    predicted_fault_type TEXT
+        CHECK (predicted_fault_type IN (
+            'NONE', 'ESR', 'LEAK', 'HEAT',
+            'SENSOR', 'UART', 'I2C'
+        )),
+    payload JSONB NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT edge_ai_payload_object
+        CHECK (jsonb_typeof(payload) = 'object'),
+    CONSTRAINT edge_ai_schema_version
+        CHECK (payload->>'schema_version' = 'ai_prediction_v1'),
+    CONSTRAINT edge_ai_prediction_id_matches
+        CHECK (payload->>'prediction_id' = prediction_id),
+    CONSTRAINT edge_ai_device_id_matches
+        CHECK (payload->>'device_id' = device_id)
+);
+
+CREATE INDEX IF NOT EXISTS edge_ai_results_run_time_idx
+    ON cellguard.edge_ai_results(run_id, predicted_at DESC);
+
+CREATE INDEX IF NOT EXISTS edge_ai_results_device_time_idx
+    ON cellguard.edge_ai_results(device_id, predicted_at DESC);
