@@ -7,17 +7,19 @@ async function saveModel(model) {
   const result = await db.query(`
     INSERT INTO cellguard.models (
       model_version,
+      model_name,
       filename,
       storage_uri,
       sha256_hex,
       size_bytes,
       metadata
     )
-    VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
     ON CONFLICT (model_version) DO NOTHING
     RETURNING *
   `, [
     model.model_version,
+    model.model_name,
     model.filename,
     model.storage_uri,
     model.sha256_hex,
@@ -28,21 +30,15 @@ async function saveModel(model) {
   return result.rows[0] ?? null;
 }
 
-// 최신 등록 모델 조회
-async function getLatestModel() {
+// 모델 이름으로 최신 등록 모델 조회
+async function getLatestModel(modelName) {
   const result = await db.query(`
-    SELECT
-      model_version,
-      filename,
-      storage_uri,
-      sha256_hex,
-      size_bytes,
-      metadata,
-      registered_at
+    SELECT *
     FROM cellguard.models
+    WHERE model_name = $1
     ORDER BY registered_at DESC, model_version DESC
     LIMIT 1
-  `);
+  `, [modelName]);
 
   return result.rows[0] ?? null;
 }

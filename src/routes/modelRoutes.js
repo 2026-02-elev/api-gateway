@@ -21,7 +21,7 @@ const upload = multer({
   limits: {
     fileSize: 50 * 1024 * 1024,
     files: 1,
-    fields: 2,
+    fields: 3,
   },
 });
 
@@ -47,6 +47,20 @@ async function registerModel(req, res) {
     }
 
     const version = req.body.model_version;
+
+    const modelName = req.body.model_name;
+
+    const allowedModelNames = [
+      'residual',
+      'fault_classifier',
+      'load_classifier',
+    ];
+
+    if (!allowedModelNames.includes(modelName)) {
+      return res.status(400).json({
+        error: 'model_name이 올바르지 않습니다.',
+      });
+    }
 
     if (
       typeof version !== 'string' ||
@@ -108,6 +122,7 @@ async function registerModel(req, res) {
 
     const saved = await saveModel({
       model_version: version,
+      model_name: modelName,
       filename: file.originalname,
       storage_uri: `models/${filename}`,
       sha256_hex: sha256,
@@ -155,7 +170,11 @@ router.post(
       await fs.mkdir(tempDir, { recursive: true });
       next();
     } catch (error) {
-      next(error);
+        console.error('[모델 등록 실패]', error);
+
+        return res.status(503).json({
+          error: '모델 등록에 실패했습니다.'
+        });
     }
   },
   (req, res, next) => {

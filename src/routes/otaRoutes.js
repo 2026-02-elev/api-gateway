@@ -31,7 +31,19 @@ const validateDeployment = ajv.compile(deploymentSchema);
 // 배포 대상 버전을 별도 지정하도록 수정 예정
 router.get('/ota/latest', async (req, res) => {
   try {
-    const { current_version } = req.query;
+    const { current_version, model_name } = req.query;
+
+    const allowedModelNames = [
+      'residual',
+      'fault_classifier',
+      'load_classifier',
+    ];
+
+    if (!allowedModelNames.includes(model_name)) {
+      return res.status(400).json({
+        error: 'model_name이 필요하거나 올바르지 않습니다.',
+      });
+    }
 
     if (
       typeof current_version !== 'string' ||
@@ -42,7 +54,7 @@ router.get('/ota/latest', async (req, res) => {
       });
     }
 
-    const latestModel = await getLatestModel();
+    const latestModel = await getLatestModel(model_name);
 
     if (!latestModel) {
       return res.status(404).json({
@@ -54,10 +66,12 @@ router.get('/ota/latest', async (req, res) => {
       current_version !== latestModel.model_version;
 
     return res.status(200).json({
+      model_name,
       update_available: updateAvailable,
       current_version,
       latest_model: updateAvailable
         ? {
+            model_name: latestModel.model_name,
             model_version: latestModel.model_version,
             sha256_hex: latestModel.sha256_hex,
             size_bytes: Number(latestModel.size_bytes),

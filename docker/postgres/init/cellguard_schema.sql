@@ -258,6 +258,12 @@ CREATE INDEX IF NOT EXISTS ai_results_run_time_idx
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS cellguard.models (
     model_version   TEXT PRIMARY KEY,             -- 모델 버전 (예: v1.0.0)
+    model_name TEXT NOT NULL                      -- 모델 이름 (예: residual, fault_classifier, load_classifier)
+        CHECK (model_name IN (
+            'residual',
+            'fault_classifier',
+            'load_classifier'
+        )),
     filename        TEXT NOT NULL,                -- 원본 모델 파일명
     storage_uri     TEXT NOT NULL UNIQUE,         -- 서버 내 모델 파일 상대 경로
     sha256_hex      CHAR(64) NOT NULL,            -- 모델 파일 SHA-256
@@ -273,6 +279,14 @@ CREATE TABLE IF NOT EXISTS cellguard.models (
 -- 최신 등록 모델 조회용
 CREATE INDEX IF NOT EXISTS models_registered_idx
     ON cellguard.models(registered_at DESC, model_version DESC);
+
+-- 모델 이름별 최신 등록 모델 조회용
+CREATE INDEX IF NOT EXISTS models_name_registered_idx
+ON cellguard.models (
+    model_name,
+    registered_at DESC,
+    model_version DESC
+);
 
 
 -- ---------------------------------------------------------------------
