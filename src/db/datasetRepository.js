@@ -44,7 +44,7 @@ async function getDataset({ start, end, deviceId, runId, limit }) {
   const samples = result.rows;
 
   if (samples.length === 0) {
-    return { samples: [], runs: [], fault_events: [] };
+    return { samples: [], runs: [], fault_events: [], diagnostics: [] };
   }
 
   const runIds = [...new Set(samples.map(s => s.run_id))];
@@ -64,6 +64,23 @@ async function getDataset({ start, end, deviceId, runId, limit }) {
       AND occurred_at < $3
     ORDER BY occurred_at ASC, event_id ASC
   `, [runIds, start, end]);
+
+  const diagnosticsResult = await db.query(`
+    SELECT
+      diagnostic_hash,
+      device_id,
+      run_id,
+      occurred_at,
+      kind,
+      payload,
+      received_at
+    FROM cellguard.diagnostic_records
+    WHERE run_id = ANY($1::text[])
+      AND COALESCE(occurred_at, received_at) >= $2
+      AND COALESCE(occurred_at, received_at) < $3
+    ORDER BY COALESCE(occurred_at, received_at) ASC,
+            diagnostic_hash ASC
+  `, [runIds, start, end]);  
 
   const runs = [...new Map(samples.map(s => [
     s.run_id,
@@ -87,6 +104,7 @@ async function getDataset({ start, end, deviceId, runId, limit }) {
     })),
     runs,
     fault_events: eventsResult.rows,
+    diagnostics: diagnosticsResult.rows,
   };
 }
 
