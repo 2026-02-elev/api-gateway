@@ -290,6 +290,25 @@ ON cellguard.models (
 
 
 -- ---------------------------------------------------------------------
+-- model_deployment_targets : 모델 종류별 배포 대상 버전 관리
+--   - MLOps가 엣지에 배포할 모델 버전을 지정.
+--   - 모델 종류별로 하나의 배포 대상 버전을 관리.
+--   - 이전 버전으로 변경하여 롤백 가능.
+--   - 배포 대상 모델은 models 테이블의 model_version을 참조.
+--   - 중복 판단 키: model_name. 동일 모델 종류는 배포 대상 갱신.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.model_deployment_targets (
+    model_name      TEXT PRIMARY KEY,             -- 모델 종류 (residual 등)
+    model_version   TEXT NOT NULL
+                    REFERENCES cellguard.models(model_version), -- 배포 대상 모델 버전
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now() -- 배포 대상 변경 시각
+);
+
+-- 모델 종류별 배포 대상 조회
+-- model_name PRIMARY KEY 인덱스를 사용하므로 별도 인덱스 생성 불필요
+
+
+-- ---------------------------------------------------------------------
 -- ota_deployments : 엣지 AI 모델 적용 결과 (ota_deployment_v1)
 --   - 엣지 OTA 에이전트가 보고한 모델 적용 결과를 저장.
 --   - 적용 성공, 실패, 롤백 여부를 기록.
@@ -346,6 +365,12 @@ CREATE TABLE IF NOT EXISTS cellguard.edge_ai_results (
         REFERENCES cellguard.devices(device_id),
     run_id TEXT NOT NULL,
     predicted_at TIMESTAMPTZ NOT NULL,
+    model_name TEXT NOT NULL
+        CHECK (model_name IN (
+            'residual',
+            'fault_classifier',
+            'load_classifier'
+        )),
     model_version TEXT NOT NULL,
     is_anomaly BOOLEAN NOT NULL,
     anomaly_score DOUBLE PRECISION NOT NULL

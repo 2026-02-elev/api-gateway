@@ -60,7 +60,28 @@ router.get('/telemetry', async (req, res) => {
 module.exports = router;
 
 
-// AI/MLOps 재학습용 원본 데이터 추출 (GET /api/v1/datasets/export)
+/**
+ * AI 학습용 데이터 내보내기 API
+ * GET /api/v1/datasets/export
+ *
+ * 동작 과정
+ * 1. start, end, limit 파라미터를 받아 조회 범위를 설정한다.
+ * 2. PostgreSQL에서 해당 기간의 telemetry 데이터를 조회한다.
+ * 3. 조회된 telemetry의 run_id를 기준으로 실험 정보(runs),
+ *    고장 이벤트(fault_events), 진단 기록(diagnostics)을 조회한다.
+ * 4. 조회 결과와 데이터별 건수(counts)를 JSON으로 반환한다.
+ *
+ * 반환 데이터
+ * - samples: 센서 측정 데이터
+ * - runs: 실험 정보
+ * - fault_events: 고장 발생 기록
+ * - diagnostics: CGP 부하 중 전압 측정 및 phase 완료·중단 기록
+ *
+ * 주의사항
+ * - telemetry가 없는 run의 진단 기록은 반환하지 않는다.
+ * - diagnostics도 요청한 시간 범위 내의 기록만 반환한다.
+ * - AI 학습용 라벨은 별도로 포함하지 않는다.
+ */
 router.get('/datasets/export', async (req, res) => {
   const { device_id, run_id, start, end } = req.query;
   const limit = req.query.limit === undefined
@@ -105,6 +126,7 @@ router.get('/datasets/export', async (req, res) => {
         telemetry: data.samples.length,
         runs: data.runs.length,
         fault_events: data.fault_events.length,
+        diagnostics: data.diagnostics.length,
       },
       data,
     });

@@ -4,6 +4,7 @@ const addFormats = require('ajv-formats');
 
 const schema = require('../../schemas/ai_result_v1.schema.json');
 const { saveAiResult } = require('../db/aiResultRepository');
+const { requireMLOpsToken } = require('../middleware/tokenAuth.js');
 
 const router = express.Router();
 
@@ -14,7 +15,7 @@ const validate = ajv.compile(schema);
 
 
 // AI 분석 결과 저장 API (POST /api/v1/ai/results)
-router.post('/ai/results', async (req, res) => {
+router.post('/ai/results', requireMLOpsToken, async (req, res) => {
   const data = req.body;
 
   if (!validate(data)) {

@@ -1,10 +1,11 @@
 const express = require('express');
 const { 
-  getLatestModel,
-  getModelByVersion
+  getModelByVersion,
+  setDeploymentTarget,
+  getDeploymentTarget,
 } = require('../db/modelRepository');
 const { saveOtaDeployment } = require('../db/otaDeploymentRepository');
-
+const { requireMLOpsToken, requireEdgeToken } = require('../middleware/tokenAuth.js');
 
 const fs = require('fs');
 const path = require('path');
@@ -16,6 +17,14 @@ const deploymentSchema = require('../../schemas/ota_deployment_v1.schema.json');
 
 const router = express.Router();
 
+const ALLOWED_MODEL_NAMES = [
+  'residual',
+  'fault_classifier',
+  'load_classifier',
+];
+
+const MODEL_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
 const ajv = new Ajv2020({
   allErrors: true,
   strict: false,
@@ -25,26 +34,75 @@ addFormats(ajv);
 
 const validateDeployment = ajv.compile(deploymentSchema);
 
-// 새 모델 버전 조회 API (GET /api/v1/ota/latest)
-// 현재 버전과 최신 등록 모델 버전이 다르면 업데이트가 필요하다고 판단
-// 예전 버전이 나중에 등록되면 다운그레이드 될 수 있음
-// 배포 대상 버전을 별도 지정하도록 수정 예정
-router.get('/ota/latest', async (req, res) => {
-  try {
-    const { current_version, model_name } = req.query;
+// 배포 대상 모델 버전 지정 및 롤백 (PUT /api/v1/ota/targets/:model_name)
+router.put('/ota/targets/:model_name', requireMLOpsToken, async (req, res) => {
+  const { model_name } = req.params;
+  const { model_version } = req.body ?? {};
 
+  if (!ALLOWED_MODEL_NAMES.includes(model_name)) {
+    return res.status(400).json({
+      error: 'model_name이 올바르지 않습니다.',
+    });
+  }
+
+  if (
+    typeof model_version !== 'string' ||
+    !MODEL_VERSION_PATTERN.test(model_version)
+  ) {
+    return res.status(400).json({
+      error: 'model_version이 필요하거나 형식이 올바르지 않습니다.',
+    });
+  }
+
+  try {
+    const target = await setDeploymentTarget(
+      model_name,
+      model_version
+    );
+
+    if (!target) {
+      return res.status(404).json({
+        error: '해당 종류와 버전의 등록된 모델이 없습니다.',
+      });
+    }
+
+    return res.status(200).json({
+      message: '배포 대상 모델 설정 성공',
+      model_name: target.model_name,
+      model_version: target.model_version,
+      updated_at: target.updated_at,
+    });
+
+  } catch (error) {
+    console.error('[OTA 배포 대상 설정 실패]', error);
+
+    return res.status(503).json({
+      error: '배포 대상 모델 설정에 실패했습니다.',
+    });
+  }
+});
+
+// 배포 대상 모델 조회 API (GET /api/v1/ota/targets/:model_name)
+// 엣지의 현재 모델 버전과 배포 대상 버전을 비교하여 업데이트 여부 판단
+router.get('/ota/targets/:model_name', async (req, res) => {
+  try {
+    const { model_name } = req.params;
+    const { current_version } = req.query;
+
+    // 모델 종류 검증
     const allowedModelNames = [
       'residual',
       'fault_classifier',
       'load_classifier',
     ];
 
-    if (!allowedModelNames.includes(model_name)) {
+    if (!ALLOWED_MODEL_NAMES.includes(model_name)) {
       return res.status(400).json({
-        error: 'model_name이 필요하거나 올바르지 않습니다.',
+        error: 'model_name이 올바르지 않습니다.',
       });
     }
 
+    // 현재 버전 형식 검증
     if (
       typeof current_version !== 'string' ||
       !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(current_version)
@@ -54,38 +112,39 @@ router.get('/ota/latest', async (req, res) => {
       });
     }
 
-    const latestModel = await getLatestModel(model_name);
+    // PostgreSQL에서 지정된 배포 대상 모델 조회
+    const targetModel = await getDeploymentTarget(model_name);
 
-    if (!latestModel) {
+    if (!targetModel) {
       return res.status(404).json({
-        error: '등록된 모델이 없습니다.',
+        error: '배포 대상 모델이 지정되지 않았습니다.',
       });
     }
 
+    // 현재 설치 버전과 배포 대상 버전 비교
     const updateAvailable =
-      current_version !== latestModel.model_version;
+      current_version !== targetModel.model_version;
 
     return res.status(200).json({
       model_name,
       update_available: updateAvailable,
       current_version,
-      latest_model: updateAvailable
+      target_model: updateAvailable
         ? {
-            model_name: latestModel.model_name,
-            model_version: latestModel.model_version,
-            sha256_hex: latestModel.sha256_hex,
-            size_bytes: Number(latestModel.size_bytes),
+            model_version: targetModel.model_version,
+            sha256_hex: targetModel.sha256_hex.trim(),
+            size_bytes: Number(targetModel.size_bytes),
             download_url:
-              `/api/v1/ota/models/${encodeURIComponent(latestModel.model_version)}/download`,
+              `/api/v1/ota/models/${encodeURIComponent(targetModel.model_version)}/download`,
           }
         : null,
     });
 
   } catch (error) {
-    console.error('[OTA 버전 확인 실패]', error);
+    console.error('[OTA 배포 대상 조회 실패]', error);
 
     return res.status(503).json({
-      error: '최신 모델 버전 확인에 실패했습니다.',
+      error: '배포 대상 모델 조회에 실패했습니다.',
     });
   }
 });
@@ -162,7 +221,8 @@ router.get('/ota/models/:id/download', async (req, res) => {
       });
     }
 
-    // 엣지가 무결성을 확인할 수 있도록 헤더 제공
+    // 엣지가 모델 종류와 무결성을 확인할 수 있도록 헤더 제공
+    res.setHeader('X-Model-Name', model.model_name);
     res.setHeader('X-Model-Version', model.model_version);
     res.setHeader('X-Model-SHA256', actualSha256);
     res.setHeader('Content-Type', 'application/octet-stream');
@@ -194,7 +254,7 @@ router.get('/ota/models/:id/download', async (req, res) => {
 
 
 // OTA 모델 적용 결과 보고 API (POST /api/v1/ota/deployments)
-router.post('/ota/deployments', async (req, res) => {
+router.post('/ota/deployments', requireEdgeToken,async (req, res) => {
   const data = req.body;
 
   // JSON 스키마 검증
@@ -206,6 +266,22 @@ router.post('/ota/deployments', async (req, res) => {
   }
 
   try {
+    // 등록된 모델 버전 조회
+    const model = await getModelByVersion(data.model_version);
+
+    if (!model) {
+      return res.status(400).json({
+        error: '등록되지 않은 model_version입니다.',
+      });
+    }
+
+    // 요청한 모델 종류와 DB의 실제 모델 종류 비교
+    if (model.model_name !== data.model_name) {
+      return res.status(400).json({
+        error: 'model_name과 model_version이 일치하지 않습니다.',
+      });
+    }
+
     const saved = await saveOtaDeployment(data);
 
     if (!saved) {

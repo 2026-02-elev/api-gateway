@@ -6,6 +6,7 @@ const path = require('path');
 
 const { createReadStream } = require('fs');
 const { saveModel } = require('../db/modelRepository');
+const { requireMLOpsToken } = require('../middleware/tokenAuth.js');
 
 const router = express.Router();
 
@@ -165,6 +166,7 @@ async function registerModel(req, res) {
 // AI 모델 등록 API (POST /api/v1/models)
 router.post(
   '/models',
+  requireMLOpsToken,
   async (req, res, next) => {
     try {
       await fs.mkdir(tempDir, { recursive: true });

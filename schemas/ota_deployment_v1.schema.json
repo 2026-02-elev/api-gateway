@@ -6,6 +6,7 @@
     "schema_version",
     "deployment_id",
     "device_id",
+    "model_name",
     "model_version",
     "status",
     "deployed_at"
@@ -21,6 +22,14 @@
     "device_id": {
       "type": "string",
       "minLength": 1
+    },
+    "model_name": {
+      "type": "string",
+      "enum": [
+        "residual",
+        "fault_classifier",
+        "load_classifier"
+      ]
     },
     "model_version": {
       "type": "string",
