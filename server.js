@@ -17,6 +17,9 @@ const webAiResultRoutes = require('./src/routes/web/aiResultRoutes');
 const aiPredictionRoutes = require('./src/routes/web/aiPredictionRoutes');
 const webModelRoutes = require('./src/routes/web/modelRoutes');
 const webOtaRoutes = require('./src/routes/web/otaRoutes');
+const http = require('http');
+const { initWebSocket } = require('./src/websocket/wsServer');
+const { startDeviceStatusMonitor, stopDeviceStatusMonitor } = require('./src/websocket/deviceStatusMonitor');
 
 const app = express();
 
@@ -84,6 +87,25 @@ app.get('/health', (req, res) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
+
+const server = http.createServer(app);
+
+// WebSocket 서버 초기화
+const wss = initWebSocket(server);
+
+server.listen(PORT, () => {
+  console.log(
+    `Server running at http://localhost:${PORT}`
+  );
+
+  console.log(
+    `WebSocket running at ws://localhost:${PORT}/api/v1/ws`
+  );
+
+  startDeviceStatusMonitor();
+});
+
+server.on('close', () => {
+  stopDeviceStatusMonitor();
+  wss.close();
 });
