@@ -9,6 +9,7 @@ const otaRoutes = require('./src/routes/otaRoutes');
 // 웹 관련 라우트
 const deviceRoutes = require('./src/routes/web/deviceRoutes');
 const runRoutes = require('./src/routes/web/runRoutes');
+const telemetryRoutes = require('./src/routes/web/telemetryRoutes');
 
 const app = express();
 
@@ -21,6 +22,7 @@ app.use('/api/v1', otaRoutes);
 // 웹 관련 라우트 등록
 app.use('/api/v1', deviceRoutes);
 app.use('/api/v1', runRoutes);
+app.use('/api/v1', telemetryRoutes);
 
 const PORT = 3000;
 
