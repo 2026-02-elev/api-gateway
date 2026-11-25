@@ -270,6 +270,61 @@ function buildAggregateQuery(base, {
   `;
 }
 
+// 짧은 구간(2시간 이하)의 1s/10s/1m 묶음 조회는 PostgreSQL 에서 한다.
+// InfluxDB 의 aggregateWindow 는 이 서버(1GB, CPU steal 70%)에서 10초 넘게 걸려 503 이 났다.
+// PK(run_id, sample_at) 범위만 읽고 date_bin 으로 묶는다. 더 긴 구간·cell/fields/agg 지정은 기존대로 InfluxDB.
+const PG_BINS = { '1s': '1 second', '10s': '10 seconds', '1m': '1 minute' };
+const PG_MAX_SPAN_MS = 2 * 3600 * 1000;
+
+function canUsePostgres({ from, to, cell, fields, resolution, agg }) {
+  if (!PG_BINS[resolution] || cell || fields || agg !== 'mean' || !from) return false;
+  const span = (to ? Date.parse(to) : Date.now()) - Date.parse(from);
+  return Number.isFinite(span) && span >= 0 && span <= PG_MAX_SPAN_MS;
+}
+
+async function getRunTelemetryFromPostgres(runId, { from, to, resolution, limit }) {
+  const avgOf = (field, i) =>
+    `AVG((payload->'${field}'->>${i})::double precision)`;
+  const columns = ['cell_voltage_v', 'cumulative_tap_voltage_v', 'cell_temperature_c']
+    .flatMap((field) => [0, 1, 2, 3].map((i) => `${avgOf(field, i)} AS ${field}_${i}`))
+    .join(',\n        ');
+
+  const result = await db.query(`
+    SELECT
+      date_bin($4::interval, sample_at, TIMESTAMPTZ '2000-01-01') AS bin,
+      ${columns},
+      MIN(CASE WHEN payload->>'voltage_quality' <> 'VALID' THEN payload->>'voltage_quality' END) AS bad_voltage_quality,
+      MAX(payload->>'current_quality') AS current_quality
+    FROM cellguard.telemetry_samples
+    WHERE run_id = $1
+      AND record_status = 'OK'
+      AND sample_at >= $2
+      AND sample_at <= $3
+    GROUP BY bin
+    ORDER BY bin
+    LIMIT $5
+  `, [runId, from, to ?? new Date().toISOString(), PG_BINS[resolution], limit + 1]);
+
+  const arr = (row, field) => [0, 1, 2, 3].map((i) => row[`${field}_${i}`] ?? null);
+
+  return {
+    run_id: runId,
+    resolution,
+    agg: 'mean',
+    items: result.rows.slice(0, limit).map((row) => ({
+      timestamp_utc: row.bin.toISOString(),
+      record_status: 'OK',
+      current_quality: row.current_quality,
+      voltage_quality: row.bad_voltage_quality ?? 'VALID',
+      cell_voltage_v: arr(row, 'cell_voltage_v'),
+      cumulative_tap_voltage_v: arr(row, 'cumulative_tap_voltage_v'),
+      cell_temperature_c: arr(row, 'cell_temperature_c'),
+      temperature_quality: [null, null, null, null]
+    })),
+    has_more: result.rows.length > limit
+  };
+}
+
 // 1. 실험별 텔레메트리 조회
 async function getRunTelemetry(runId, {
   from,
@@ -284,6 +339,10 @@ async function getRunTelemetry(runId, {
   const run = await findRun(runId);
 
   if (!run) return null;
+
+  if (canUsePostgres({ from, to, cell, fields, resolution, agg })) {
+    return getRunTelemetryFromPostgres(runId, { from, to, resolution, limit });
+  }
 
   const base = buildBaseQuery({
     runId,

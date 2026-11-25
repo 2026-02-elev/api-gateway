@@ -210,6 +210,9 @@ function handleMessage(topic, buffer) {
   }
 }
 
+// 대시보드 제어 명령을 엣지로 보내는 데 쓴다 (publishCommand)
+let commandClient = null;
+
 function startMqtt() {
   const client = mqtt.connect(brokerUrl, {
     clientId: `cellguard-gateway-${process.pid}`,
@@ -223,6 +226,8 @@ function startMqtt() {
       password: process.env.MQTT_PASSWORD,
     }),
   });
+
+  commandClient = client;
 
   client.on('connect', () => {
     console.log(`[MQTT] connected: ${brokerUrl}`);
@@ -263,4 +268,21 @@ function startMqtt() {
   return client;
 }
 
-module.exports = { startMqtt };
+// cellguard/v1/{device_id}/command 로 명령을 보낸다. 엣지(cellguard_edge.py)가 이 토픽을 구독한다.
+function publishCommand(deviceId, payload) {
+  return new Promise((resolve, reject) => {
+    if (!commandClient || !commandClient.connected) {
+      reject(new Error('MQTT 브로커에 연결되어 있지 않습니다.'));
+      return;
+    }
+
+    commandClient.publish(
+      `cellguard/v1/${deviceId}/command`,
+      JSON.stringify(payload),
+      { qos: 1 },
+      (error) => (error ? reject(error) : resolve())
+    );
+  });
+}
+
+module.exports = { startMqtt, publishCommand };
