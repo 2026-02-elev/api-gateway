@@ -10,6 +10,9 @@ const otaRoutes = require('./src/routes/otaRoutes');
 const deviceRoutes = require('./src/routes/web/deviceRoutes');
 const runRoutes = require('./src/routes/web/runRoutes');
 const telemetryRoutes = require('./src/routes/web/telemetryRoutes');
+const eventRoutes = require('./src/routes/web/eventRoutes');
+const healthRoutes = require('./src/routes/web/healthRoutes');
+const diagnosticRoutes = require('./src/routes/web/diagnosticRoutes');
 
 const app = express();
 
@@ -23,6 +26,9 @@ app.use('/api/v1', otaRoutes);
 app.use('/api/v1', deviceRoutes);
 app.use('/api/v1', runRoutes);
 app.use('/api/v1', telemetryRoutes);
+app.use('/api/v1', eventRoutes);
+app.use('/api/v1', healthRoutes);
+app.use('/api/v1', diagnosticRoutes);
 
 const PORT = 3000;
 
