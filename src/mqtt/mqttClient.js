@@ -6,6 +6,7 @@ const { saveHealthReport } = require('../db/healthRepository');
 const { saveDiagnostic } = require('../db/diagnosticRepository');
 const { saveInfluxTelemetry } = require('../db/influxTelemetryRepository');
 const { saveEdgeAiResult } = require('../db/edgeAiRepository');
+const { broadcast } = require('../websocket/wsServer');
 
 const brokerUrl = process.env.MQTT_URL || 'mqtt://localhost:1883';
 
@@ -95,6 +96,9 @@ function handleMessage(topic, buffer) {
         .then(result => {
           if (result) {
             console.log(`[PostgreSQL] event 저장 성공: ${data.event_id}`);
+
+            // WebSocket - events
+            broadcast('events', data);
           } else {
             console.log(`[PostgreSQL] 중복 event 무시: ${data.event_id}`);
           }
@@ -110,6 +114,9 @@ function handleMessage(topic, buffer) {
             console.log(
               `[PostgreSQL] AI 판정 저장 성공: ${data.prediction_id}`
             );
+
+            // WebSocket - ai_prediction
+            broadcast('ai_prediction', data);
           } else {
             console.log(
               `[PostgreSQL] 중복 AI 판정 무시: ${data.prediction_id}`
@@ -182,6 +189,9 @@ function handleMessage(topic, buffer) {
         if (result) {
           console.log(`[PostgreSQL] telemetry 저장 성공: ${data.run_id}`);
         
+          // WebSocket - telemetry
+          broadcast('telemetry', data);
+
           // 신규 telemetry만 InfluxDB에 저장
           // 중복 메시지는 무시하고, 미동기화 데이터는 별도 복구 작업에서 처리
           try {
@@ -198,8 +208,6 @@ function handleMessage(topic, buffer) {
         console.error('[PostgreSQL] telemetry 저장 실패:', error.message);
       });
   }
-
-  // TODO: 검증된 메시지 -> WebSocket
 }
 
 function startMqtt() {

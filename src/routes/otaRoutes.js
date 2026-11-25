@@ -6,6 +6,7 @@ const {
 } = require('../db/modelRepository');
 const { saveOtaDeployment } = require('../db/otaDeploymentRepository');
 const { requireMLOpsToken, requireEdgeToken } = require('../middleware/tokenAuth.js');
+const { broadcast } = require('../websocket/wsServer');
 
 const fs = require('fs');
 const path = require('path');
@@ -291,6 +292,18 @@ router.post('/ota/deployments', requireEdgeToken,async (req, res) => {
         created: false,
       });
     }
+
+    // WebSocket - OTA 적용 결과 전달
+    broadcast('ota_status', {
+      deployment_id: req.body.deployment_id,
+      device_id: req.body.device_id,
+      model_name: req.body.model_name,
+      model_version: req.body.model_version,
+      previous_version: req.body.previous_version ?? null,
+      status: req.body.status,
+      deployed_at: req.body.deployed_at,
+      error_message: req.body.error_message ?? null
+    });
 
     return res.status(201).json({
       message: 'OTA 적용 결과 저장 성공',

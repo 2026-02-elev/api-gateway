@@ -5,6 +5,7 @@ const addFormats = require('ajv-formats');
 const schema = require('../../schemas/ai_result_v1.schema.json');
 const { saveAiResult } = require('../db/aiResultRepository');
 const { requireMLOpsToken } = require('../middleware/tokenAuth.js');
+const { broadcast } = require('../websocket/wsServer');
 
 const router = express.Router();
 
@@ -35,6 +36,16 @@ router.post('/ai/results', requireMLOpsToken, async (req, res) => {
         created: false
       });
     }
+
+    // WebSocket - 신규 AI 분석 결과 전달
+    broadcast('ai_result', {
+      result_id: saved.result_id,
+      device_id: data.device_id,
+      run_id: data.run_id ?? null,
+      model_version: data.model_version,
+      analyzed_at: data.analyzed_at,
+      kind: data.kind ?? null
+    });
 
     return res.status(201).json({
       message: 'AI 결과 저장 성공',
