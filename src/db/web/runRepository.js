@@ -1,6 +1,7 @@
 // 웹 대시보드용 실험(Run) 조회 Repository
 
 const db = require('../postgres');
+const { memoAsync } = require('../../utils/memoAsync');
 
 // 1. 전체 실험 목록 조회
 async function getRuns({
@@ -223,8 +224,10 @@ async function getRunSummary(runId) {
   };
 }
 
+// run 상세·요약은 telemetry_samples 를 run 단위로 전부 읽는 무거운 쿼리다 (memoAsync.js 참고).
+// 대시보드가 10초마다 부르므로 짧게 캐시하고, 동시에 들어온 같은 요청은 한 번만 실행한다.
 module.exports = {
   getRuns,
-  getRunById,
-  getRunSummary
+  getRunById: memoAsync(getRunById, { ttlMs: 10_000 }),
+  getRunSummary: memoAsync(getRunSummary, { ttlMs: 30_000 })
 };
