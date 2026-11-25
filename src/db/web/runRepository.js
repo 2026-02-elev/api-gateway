@@ -2,6 +2,7 @@
 
 const db = require('../postgres');
 const { memoAsync } = require('../../utils/memoAsync');
+const { getRunStats, toSummary } = require('./runStats');
 
 // 1. 전체 실험 목록 조회
 async function getRuns({
@@ -64,6 +65,7 @@ async function getRuns({
 }
 
 // 2. 실험 상세 조회
+// sample_count·missing_slot_count 는 runStats(증분 통계)에서 가져온다 — 예전처럼 telemetry_samples 를 매번 COUNT 하지 않는다.
 async function getRunById(runId) {
   const result = await db.query(`
     SELECT
@@ -79,19 +81,6 @@ async function getRunById(runId) {
 
       (
         SELECT COUNT(*)::integer
-        FROM cellguard.telemetry_samples t
-        WHERE t.run_id = r.run_id
-      ) AS sample_count,
-
-      (
-        SELECT COUNT(*)::integer
-        FROM cellguard.telemetry_samples t
-        WHERE t.run_id = r.run_id
-          AND t.record_status = 'MISSING_TELEMETRY'
-      ) AS missing_slot_count,
-
-      (
-        SELECT COUNT(*)::integer
         FROM cellguard.fault_events e
         WHERE e.run_id = r.run_id
       ) AS event_count
@@ -100,10 +89,23 @@ async function getRunById(runId) {
     WHERE r.run_id = $1
   `, [runId]);
 
-  return result.rows[0] ?? null;
+  const run = result.rows[0];
+  if (!run) {
+    return null;
+  }
+
+  const stats = await getRunStats(runId);
+  const { event_count, ...fields } = run;
+
+  return {
+    ...fields,
+    sample_count: stats.sample_count,
+    missing_slot_count: stats.missing,
+    event_count
+  };
 }
 
-// 3. 실험 요약 조회
+// 3. 실험 요약 조회 (셀·전류·품질 통계는 runStats 의 증분 통계)
 async function getRunSummary(runId) {
   // 실험 존재 여부 및 진행 시간 확인
   const runResult = await db.query(`
@@ -120,107 +122,12 @@ async function getRunSummary(runId) {
     return null;
   }
 
-  // 셀별 전압 및 온도 통계
-  const cellResult = await db.query(`
-    WITH cell_samples AS (
-      SELECT
-        c.cell_id,
-
-        CASE
-          WHEN t.payload->>'voltage_quality' = 'VALID'
-          THEN (
-            t.payload->'cell_voltage_v'->>(c.cell_id - 1)
-          )::double precision
-        END AS voltage,
-
-        CASE
-          WHEN t.payload->'temperature_quality'
-               ->>(c.cell_id - 1) = 'VALID'
-          THEN (
-            t.payload->'cell_temperature_c'->>(c.cell_id - 1)
-          )::double precision
-        END AS temperature
-
-      FROM cellguard.telemetry_samples t
-      CROSS JOIN generate_series(1, 4) AS c(cell_id)
-
-      WHERE t.run_id = $1
-        AND t.record_status = 'OK'
-    )
-
-    SELECT
-      c.cell_id,
-      MIN(s.voltage) AS voltage_min_v,
-      MAX(s.voltage) AS voltage_max_v,
-      AVG(s.voltage) AS voltage_avg_v,
-      MAX(s.temperature) AS temperature_max_c,
-      AVG(s.temperature) AS temperature_avg_c
-
-    FROM generate_series(1, 4) AS c(cell_id)
-    LEFT JOIN cell_samples s
-      ON s.cell_id = c.cell_id
-
-    GROUP BY c.cell_id
-    ORDER BY c.cell_id
-  `, [runId]);
-
-  // 팩 전류 통계
-  const currentResult = await db.query(`
-    SELECT
-      MIN(current_a) AS min_a,
-      MAX(current_a) AS max_a,
-      AVG(current_a) AS avg_a
-    FROM (
-      SELECT
-        (payload->>'pack_current_a')::double precision
-          AS current_a
-      FROM cellguard.telemetry_samples
-      WHERE run_id = $1
-        AND record_status = 'OK'
-        AND payload->>'current_quality' = 'VALID'
-    ) AS valid_current
-  `, [runId]);
-
-  // 데이터 품질 통계
-  const qualityResult = await db.query(`
-    SELECT
-      COUNT(*) FILTER (
-        WHERE record_status = 'MISSING_TELEMETRY'
-      )::integer AS missing_telemetry_slots,
-
-      COUNT(*) FILTER (
-        WHERE record_status = 'OK'
-          AND payload->>'voltage_quality' <> 'VALID'
-      )::integer AS voltage_invalid_samples,
-
-      COUNT(*) FILTER (
-        WHERE record_status = 'OK'
-          AND payload->>'current_quality'
-            = 'INA219_UNAVAILABLE'
-      )::integer AS current_unavailable_samples,
-
-      COUNT(*) FILTER (
-        WHERE record_status = 'OK'
-          AND (payload->'temperature_quality')
-            @> '["SATURATED_OR_OPEN"]'::jsonb
-      )::integer AS temperature_saturated_samples
-
-    FROM cellguard.telemetry_samples
-    WHERE run_id = $1
-  `, [runId]);
+  const summary = toSummary(await getRunStats(runId));
 
   return {
     run_id: runId,
     duration_s: runResult.rows[0].duration_s,
-
-    cell_summary: cellResult.rows.map(cell => ({
-      ...cell,
-      residual_max: null,
-      anomaly_score_max: null
-    })),
-
-    pack_current: currentResult.rows[0],
-    data_quality: qualityResult.rows[0]
+    ...summary
   };
 }
 
@@ -228,6 +135,6 @@ async function getRunSummary(runId) {
 // 대시보드가 10초마다 부르므로 짧게 캐시하고, 동시에 들어온 같은 요청은 한 번만 실행한다.
 module.exports = {
   getRuns,
-  getRunById: memoAsync(getRunById, { ttlMs: 10_000 }),
-  getRunSummary: memoAsync(getRunSummary, { ttlMs: 30_000 })
+  getRunById: memoAsync(getRunById, { ttlMs: 5_000 }),
+  getRunSummary: memoAsync(getRunSummary, { ttlMs: 10_000 })
 };
