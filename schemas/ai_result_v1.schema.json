@@ -39,8 +39,310 @@
       "format": "date-time"
     },
     "results": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "degradation"],
+          "properties": {
+            "kind": {
+              "const": "degradation"
+            },
+            "degradation": {
+              "$ref": "#/$defs/degradation"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "rul"],
+          "properties": {
+            "kind": {
+              "const": "rul"
+            },
+            "rul": {
+              "$ref": "#/$defs/rul"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "anomaly"],
+          "properties": {
+            "kind": {
+              "const": "anomaly"
+            },
+            "anomaly": {
+              "$ref": "#/$defs/anomaly"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "cell": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4
+    },
+    "nullableNumber": {
+      "type": ["number", "null"]
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "degradationPoint": {
       "type": "object",
-      "minProperties": 1,
+      "required": [
+        "start_at",
+        "end_at",
+        "regime",
+        "rel_capacitance",
+        "rel_esr",
+        "esr_jump_mv",
+        "soh_pct",
+        "esr_change_pct",
+        "capacitance_f",
+        "esr_ohm"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "t_start": {
+          "type": "number"
+        },
+        "t_end": {
+          "type": "number"
+        },
+        "start_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "end_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "regime": {
+          "enum": ["charge", "discharge"]
+        },
+        "cell": {
+          "$ref": "#/$defs/cell"
+        },
+        "rel_capacitance": {
+          "type": "number"
+        },
+        "rel_esr": {
+          "$ref": "#/$defs/nullableNumber"
+        },
+        "esr_jump_mv": {
+          "type": "number"
+        },
+        "soh_pct": {
+          "type": "number"
+        },
+        "esr_change_pct": {
+          "$ref": "#/$defs/nullableNumber"
+        },
+        "capacitance_f": {
+          "$ref": "#/$defs/nullableNumber"
+        },
+        "esr_ohm": {
+          "$ref": "#/$defs/nullableNumber"
+        }
+      },
+      "additionalProperties": true
+    },
+    "degradation": {
+      "type": "object",
+      "required": [
+        "pack_id",
+        "cell",
+        "basis",
+        "latest",
+        "n_points",
+        "points"
+      ],
+      "properties": {
+        "pack_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "estimated_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "cell": {
+          "$ref": "#/$defs/cell"
+        },
+        "basis": {
+          "type": "string",
+          "minLength": 1
+        },
+        "latest": {
+          "$ref": "#/$defs/degradationPoint"
+        },
+        "n_points": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/degradationPoint"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "rul": {
+      "type": "object",
+      "required": [
+        "pack_id",
+        "cell",
+        "rul_cycles",
+        "interval_95",
+        "soh_pct",
+        "esr_ratio",
+        "current_cycle",
+        "unit",
+        "eol_soh"
+      ],
+      "properties": {
+        "pack_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cell": {
+          "$ref": "#/$defs/cell"
+        },
+        "rul_cycles": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "interval_95": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "soh_pct": {
+          "type": "number"
+        },
+        "esr_ratio": {
+          "type": "number",
+          "minimum": 0
+        },
+        "current_cycle": {
+          "type": "number",
+          "minimum": 0
+        },
+        "unit": {
+          "const": "cycles"
+        },
+        "eol_soh": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "anomalySegment": {
+      "type": "object",
+      "required": [
+        "start_at",
+        "end_at",
+        "max_error",
+        "suspect_cell",
+        "cell_share"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "t_start": {
+          "type": "number"
+        },
+        "t_end": {
+          "type": "number"
+        },
+        "start_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "end_at": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "max_error": {
+          "type": "number",
+          "minimum": 0
+        },
+        "suspect_cell": {
+          "$ref": "#/$defs/cell"
+        },
+        "cell_share": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "anomaly": {
+      "type": "object",
+      "required": [
+        "pack_id",
+        "threshold",
+        "runs",
+        "n_segments",
+        "truncated",
+        "segments"
+      ],
+      "properties": {
+        "pack_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "threshold": {
+          "type": "number",
+          "minimum": 0
+        },
+        "runs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "n_segments": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "segments": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/anomalySegment"
+          }
+        }
+      },
       "additionalProperties": true
     }
   }

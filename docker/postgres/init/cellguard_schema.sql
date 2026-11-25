@@ -246,6 +246,22 @@ CREATE INDEX IF NOT EXISTS ai_results_device_time_idx
 CREATE INDEX IF NOT EXISTS ai_results_run_time_idx
     ON cellguard.ai_results(run_id, analyzed_at DESC);
 
+-- 장비별 열화 추세 및 잔여 수명 조회 최적화 
+CREATE INDEX IF NOT EXISTS ai_results_device_kind_idx
+ON cellguard.ai_results (
+    device_id,
+    (payload->'results'->>'kind'),
+    analyzed_at DESC
+);
+
+-- 실험별 오토인코더 이상 탐지 조회 최적화
+CREATE INDEX IF NOT EXISTS ai_results_run_kind_idx
+ON cellguard.ai_results (
+    run_id,
+    (payload->'results'->>'kind'),
+    analyzed_at DESC
+);
+
 
 -- ---------------------------------------------------------------------
 -- models : MLOps 학습 모델 등록 정보 (model_metadata_v1)
