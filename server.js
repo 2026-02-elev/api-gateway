@@ -13,6 +13,8 @@ const telemetryRoutes = require('./src/routes/web/telemetryRoutes');
 const eventRoutes = require('./src/routes/web/eventRoutes');
 const healthRoutes = require('./src/routes/web/healthRoutes');
 const diagnosticRoutes = require('./src/routes/web/diagnosticRoutes');
+const webAiResultRoutes = require('./src/routes/web/aiResultRoutes');
+const aiPredictionRoutes = require('./src/routes/web/aiPredictionRoutes');
 
 const app = express();
 
@@ -29,6 +31,8 @@ app.use('/api/v1', telemetryRoutes);
 app.use('/api/v1', eventRoutes);
 app.use('/api/v1', healthRoutes);
 app.use('/api/v1', diagnosticRoutes);
+app.use('/api/v1', webAiResultRoutes);
+app.use('/api/v1', aiPredictionRoutes);
 
 const PORT = 3000;
 
