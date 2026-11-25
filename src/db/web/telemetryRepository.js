@@ -322,20 +322,22 @@ async function getLatestTelemetry(runId) {
 
   if (!run) return null;
 
-  const base = buildBaseQuery({ runId });
+  // 최신 1건은 PostgreSQL 에서 읽는다 (PK run_id, sample_at 의 마지막 행).
+  // InfluxDB 는 시작 시각 없이(range start: 0) 전체 기간을 훑어서, 데이터가 쌓인 서버에서는 10초 넘게 걸려 503 이 났다.
+  const result = await db.query(`
+    SELECT payload
+    FROM cellguard.telemetry_samples
+    WHERE run_id = $1
+    ORDER BY sample_at DESC
+    LIMIT 1
+  `, [runId]);
 
-  const flux = buildRawQuery(base, {
-    includeMissing: true,
-    descending: true,
-    limit: 1
-  });
-
-  const rows = await queryApi.collectRows(flux);
+  const payload = result.rows[0]?.payload;
 
   return {
     run_id: runId,
-    item: rows.length
-      ? formatSample(rows[0])
+    item: payload
+      ? { timestamp_utc: payload.timestamp_utc, record_status: payload.record_status ?? null, ...payload }
       : null
   };
 }
