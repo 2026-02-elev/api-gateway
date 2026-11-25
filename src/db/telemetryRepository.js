@@ -10,9 +10,10 @@ async function saveTelemetry(data) {
 
     // 1. 장비 등록
     await client.query(`
-      INSERT INTO cellguard.devices (device_id)
-      VALUES ($1)
-      ON CONFLICT (device_id) DO NOTHING
+      INSERT INTO cellguard.devices (device_id, last_seen_at)
+      VALUES ($1, NOW())
+      ON CONFLICT (device_id) 
+      DO UPDATE SET last_seen_at = NOW()
     `, [data.device_id]);
 
     // 2. 팩 등록
@@ -48,6 +49,18 @@ async function saveTelemetry(data) {
       data.record_status ?? 'OK',  // record_status를 'OK'로 설정
       JSON.stringify(data)
     ]);
+
+
+    // 5. 실험의 최초·마지막 샘플 시각 갱신
+    if (result.rowCount > 0) {
+      await client.query(`
+        UPDATE cellguard.runs
+        SET
+          first_sample_at = LEAST(first_sample_at, $2::timestamptz),
+          last_sample_at = GREATEST(last_sample_at, $2::timestamptz)
+        WHERE run_id = $1
+      `, [data.run_id, data.timestamp_utc]);
+    }
 
     await client.query('COMMIT');
 

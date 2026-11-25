@@ -6,6 +6,17 @@ const aiDataRoutes = require('./src/routes/aiDataRoutes');
 const aiResultRoutes = require('./src/routes/aiResultRoutes');
 const modelRoutes = require('./src/routes/modelRoutes');
 const otaRoutes = require('./src/routes/otaRoutes');
+// 웹 관련 라우트
+const deviceRoutes = require('./src/routes/web/deviceRoutes');
+const runRoutes = require('./src/routes/web/runRoutes');
+const telemetryRoutes = require('./src/routes/web/telemetryRoutes');
+const eventRoutes = require('./src/routes/web/eventRoutes');
+const healthRoutes = require('./src/routes/web/healthRoutes');
+const diagnosticRoutes = require('./src/routes/web/diagnosticRoutes');
+const webAiResultRoutes = require('./src/routes/web/aiResultRoutes');
+const aiPredictionRoutes = require('./src/routes/web/aiPredictionRoutes');
+const webModelRoutes = require('./src/routes/web/modelRoutes');
+const webOtaRoutes = require('./src/routes/web/otaRoutes');
 
 const app = express();
 
@@ -15,6 +26,18 @@ app.use('/api/v1', aiDataRoutes);
 app.use('/api/v1', aiResultRoutes);
 app.use('/api/v1', modelRoutes);
 app.use('/api/v1', otaRoutes);
+// 웹 관련 라우트 등록
+app.use('/api/v1', deviceRoutes);
+app.use('/api/v1', runRoutes);
+app.use('/api/v1', telemetryRoutes);
+app.use('/api/v1', eventRoutes);
+app.use('/api/v1', healthRoutes);
+app.use('/api/v1', diagnosticRoutes);
+app.use('/api/v1', webAiResultRoutes);
+app.use('/api/v1', aiPredictionRoutes);
+app.use('/api/v1', webModelRoutes);
+app.use('/api/v1', webOtaRoutes);
+
 const PORT = 3000;
 
 // PostgreSQL 연결 확인 함수
