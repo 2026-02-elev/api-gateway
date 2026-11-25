@@ -6,6 +6,8 @@ const aiDataRoutes = require('./src/routes/aiDataRoutes');
 const aiResultRoutes = require('./src/routes/aiResultRoutes');
 const modelRoutes = require('./src/routes/modelRoutes');
 const otaRoutes = require('./src/routes/otaRoutes');
+// 웹 관련 라우트
+const deviceRoutes = require('./src/routes/web/deviceRoutes');
 
 const app = express();
 
@@ -15,6 +17,9 @@ app.use('/api/v1', aiDataRoutes);
 app.use('/api/v1', aiResultRoutes);
 app.use('/api/v1', modelRoutes);
 app.use('/api/v1', otaRoutes);
+// 웹 관련 라우트 등록
+app.use('/api/v1', deviceRoutes);
+
 const PORT = 3000;
 
 // PostgreSQL 연결 확인 함수
