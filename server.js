@@ -15,6 +15,8 @@ const healthRoutes = require('./src/routes/web/healthRoutes');
 const diagnosticRoutes = require('./src/routes/web/diagnosticRoutes');
 const webAiResultRoutes = require('./src/routes/web/aiResultRoutes');
 const aiPredictionRoutes = require('./src/routes/web/aiPredictionRoutes');
+const webModelRoutes = require('./src/routes/web/modelRoutes');
+const webOtaRoutes = require('./src/routes/web/otaRoutes');
 
 const app = express();
 
@@ -33,6 +35,8 @@ app.use('/api/v1', healthRoutes);
 app.use('/api/v1', diagnosticRoutes);
 app.use('/api/v1', webAiResultRoutes);
 app.use('/api/v1', aiPredictionRoutes);
+app.use('/api/v1', webModelRoutes);
+app.use('/api/v1', webOtaRoutes);
 
 const PORT = 3000;
 
