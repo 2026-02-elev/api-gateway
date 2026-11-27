@@ -14,8 +14,7 @@ const KINDS = [
   'telemetry',
   'events',
   'selftest',
-  'diagnostics',
-  'ai_prediction',
+  'diagnostics'
 ];
 
 const TOPICS = KINDS.map(
@@ -97,8 +96,8 @@ function handleMessage(topic, buffer) {
           if (result) {
             console.log(`[PostgreSQL] event 저장 성공: ${data.event_id}`);
 
-            // WebSocket - events
-            broadcast('events', data);
+            // WebSocket - event
+            broadcast('event', data);
           } else {
             console.log(`[PostgreSQL] 중복 event 무시: ${data.event_id}`);
           }
@@ -215,7 +214,8 @@ let commandClient = null;
 
 function startMqtt() {
   const client = mqtt.connect(brokerUrl, {
-    clientId: `cellguard-gateway-${process.pid}`,
+    clientId: `cellguard-gateway`,
+    clean: false,
     reconnectPeriod: 2000,
 
     ...(process.env.MQTT_USERNAME && {
