@@ -151,7 +151,7 @@ router.get('/runs/:run_id/telemetry',
 
     } catch (error) {
       console.error(
-        '[Web 텔레메트리 조회 실패]', error
+        '[Web 텔레메트리 조회 실패]', error.name, error.message
       );
 
       return sendError(
@@ -183,7 +183,7 @@ router.get('/runs/:run_id/telemetry/latest',
 
     } catch (error) {
       console.error(
-        '[Web 최신 텔레메트리 조회 실패]', error
+        '[Web 최신 텔레메트리 조회 실패]', error.name, error.message
       );
 
       return sendError(
@@ -235,7 +235,7 @@ router.get('/telemetry/aggregate',
 
     } catch (error) {
       console.error(
-        '[Web 텔레메트리 집계 실패]', error
+        '[Web 텔레메트리 집계 실패]', error.name, error.message
       );
 
       return sendError(

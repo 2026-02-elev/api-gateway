@@ -229,7 +229,7 @@ cellguard/v1/{device_id}/{message_type}
 | Subscribe Filter | cellguard/v1/+/{message_type} |
 | Authentication | 환경변수 기반 계정·비밀번호 설정 지원 |
 
-현재 로컬 개발용 Mosquitto 설정은 익명 접속을 허용하며 persistence가 비활성화되어 있습니다.
+Mosquitto 는 익명 접속을 막고(`allow_anonymous false`, `password_file`) 외부 장비용 TLS 1.3 리스너(8883)를 엽니다. 설정 방법은 [12.5 MQTT 브로커 인증·TLS](#125-mqtt-브로커-인증tls) 참고.
 
 ## 6. Database
 
@@ -247,7 +247,10 @@ Schema: `cellguard`
 | health_reports | 하드웨어 자가진단 결과 |
 | diagnostic_records | 시스템 진단 로그 |
 | raw_artifacts | 원본 아티팩트 정보 |
-| edge_ai_results | 엣지 AI 판정 결과 |
+| ai_predictions | 엣지 AI 판정 결과 (예전 이름 edge_ai_results) |
+| pack_calibrations | 팩별 최신 보정값 (+ pack_calibration_history 이력) |
+| admin_users | 관리자 계정 (scrypt 해시) |
+| influx_sync_failures | InfluxDB 재동기화 실패 기록 (재시도 간격·횟수) |
 | ai_results | 서버 AI 분석 결과 |
 | models | AI 모델 및 버전 정보 |
 | model_deployment_targets | 모델별 배포 대상 버전 |
@@ -255,6 +258,8 @@ Schema: `cellguard`
 | run_summary_state | 실험별 증분 집계 상태 |
 
 run_summary_state 테이블은 실험 통계 집계 로직에서 생성 및 관리합니다.
+
+`docker/postgres/init/cellguard_schema.sql` 은 DB 를 처음 만들 때만 실행됩니다. 이미 데이터가 있는 DB 는 게이트웨이가 기동할 때 `src/db/migrations.js` 가 같은 변경(테이블 이름 변경, 새 테이블·컬럼)을 idempotent 하게 적용합니다. 실패하면 게이트웨이는 종료하고 컨테이너가 재시작됩니다.
 
 ### 6.2 InfluxDB
 
@@ -279,6 +284,11 @@ Base URL: `/api/v1`
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | /health | Gateway 서버 응답 상태 확인 |
+| POST | /auth/login | 관리자 로그인 (JWT 발급) |
+| GET | /auth/me | 로그인한 관리자 정보 |
+| POST | /auth/logout | 로그아웃 |
+| GET | /system/metrics | 서버·의존 서비스 상태 (관리 콘솔) |
+| GET, POST | /mlops/* | MLOps 서버 프록시 (관리자 전용) |
 
 ### 7.2 AI & MLOps
 
@@ -288,6 +298,8 @@ Base URL: `/api/v1`
 | GET | /datasets/export | 학습용 데이터 추출 |
 | POST | /ai/results | 서버 AI 분석 결과 등록 |
 | POST | /models | AI 모델 파일 및 메타데이터 등록 |
+| PUT | /packs/:pack_id/calibration | 팩 보정값 저장 |
+| GET | /packs/:pack_id/calibration | 팩 보정값 조회 (엣지 포함) |
 
 ### 7.3 OTA
 
@@ -370,7 +382,7 @@ Base URL: `/api/v1`
 | POST | /devices/:device_id/commands | 장비 제어 명령 발행 |
 | GET | /devices/:device_id/commands/last | 최근 장비 명령 처리 결과 조회 |
 
-총 40개의 HTTP API를 제공하며, 상세 요청 및 응답 형식은 API 명세서를 참고합니다.
+총 47개의 HTTP API를 제공하며, 상세 요청 및 응답 형식은 API 명세서를 참고합니다.
 
 - [REST API Specification](./docs/api-spec.md)
 
@@ -573,26 +585,46 @@ memoAsync 유틸리티를 활용하여 반복적인 조회 요청에 대한 데�
 
 ### 12.1 Bearer Token
 
-MLOps 및 Edge의 주요 쓰기 API에 환경변수 기반 Bearer Token 인증을 적용합니다.
+모든 `/api/v1` 요청은 `src/middleware/auth.js` 의 정책 표를 거칩니다. 토큰은 세 종류입니다.
 
-| API | Authentication |
-|---|---|
-| POST /ai/results | MLOPS_API_TOKEN |
-| POST /models | MLOPS_API_TOKEN |
-| PUT /ota/targets/:model_name | MLOPS_API_TOKEN |
-| POST /ota/deployments | EDGE_API_TOKEN |
-
-Request Header
+| 주체 | 토큰 | 주요 API |
+|---|---|---|
+| 관리자 | JWT (HS256, `JWT_SECRET`, 기본 12시간) | 대시보드 조회·제어, `/mlops/*`, `/system/metrics` |
+| MLOps | `MLOPS_API_TOKEN` | `POST /models`, `POST /ai/results`, `PUT /ota/targets/*`, `PUT /packs/*/calibration`, `GET /datasets/export`, `GET /telemetry` |
+| Edge | `EDGE_API_TOKEN` | `POST /ota/deployments`, `GET /ota/*`, `GET /packs/*/calibration` |
 
 ```text
-Authorization: Bearer YOUR_API_TOKEN
+Authorization: Bearer <토큰>
 ```
 
-토큰 비교 시 crypto.timingSafeEqual을 사용합니다.
+- `AUTH_REQUIRED=true`(기본): 모든 정책 적용. `false`: 서비스 토큰 API·`/mlops/*`·데이터 내보내기만 인증하고 대시보드 API 는 열어 둠 (단계적 전환용)
+- 관리자 역할 `admin`(읽기·쓰기), `viewer`(읽기만)
+- 토큰 비교는 해시 후 `crypto.timingSafeEqual`. 로그인 실패는 같은 IP·계정 15분 5회, 같은 IP 15분 30회로 제한
+- 필요한 비밀값이 없으면 해당 API 는 503 (`AUTH_NOT_CONFIGURED`)
+- WebSocket 도 관리자 JWT 필요 (`?token=` 또는 `{"action":"auth"}`), 상세는 [WebSocket 명세](./docs/websocket-spec.md)
+
+#### 관리자 계정 만들기
+
+DB 에 접속할 수 있는 곳(게이트웨이 컨테이너 안 등)에서 실행합니다. 비밀번호는 화면에 표시되지 않는 프롬프트로 입력합니다(10자 이상).
+
+```bash
+node scripts/create-admin.js <username>              # admin 역할
+node scripts/create-admin.js <username> --role viewer
+# Docker 운영 환경
+docker exec -it <gateway 컨테이너> node scripts/create-admin.js <username>
+```
+
+같은 이름이 있으면 비밀번호·역할을 바꿉니다. 자동화할 때는 `ADMIN_PASSWORD` 환경변수나 표준 입력 첫 줄로 줄 수 있습니다.
+
+#### 운영 전환 순서
+
+1. `JWT_SECRET`, `MLOPS_API_TOKEN`, `EDGE_API_TOKEN` 을 설정하고 `AUTH_REQUIRED=false` 로 배포
+2. `create-admin.js` 로 관리자 계정 생성, 대시보드 로그인 확인
+3. `AUTH_REQUIRED=true` 로 바꿔 재시작
 
 ### 12.2 Command PIN
 
-장비 제어 API는 COMMAND_PIN 환경변수를 기반으로 인증합니다.
+장비 제어 API는 관리자 JWT(admin 역할)와 함께 COMMAND_PIN 환경변수 기반 PIN 을 요구합니다.
 
 ```text
 X-Command-Pin: YOUR_COMMAND_PIN
@@ -618,6 +650,25 @@ X-Command-Pin: YOUR_COMMAND_PIN
 - 실제 .env 파일은 GitHub에 업로드하지 않음
 - 로컬 개발 환경의 데이터베이스 및 MQTT 포트는 loopback 주소에 바인딩
 - 운영 환경에서는 TLS, MQTT 인증 및 네트워크 접근 제어 적용 필요
+
+### 12.5 MQTT 브로커 인증·TLS
+
+`docker/mosquitto/mosquitto.conf` 는 익명 접속을 막고, 1883(같은 호스트, 평문)과 8883(외부, TLS 1.3) 리스너를 엽니다.
+아래 파일은 저장소에 넣지 않습니다 (`.gitignore`).
+
+```bash
+# 1) 사용자·비밀번호 파일 (게이트웨이용, 엣지용 각각)
+docker run --rm -it -v "$PWD/docker/mosquitto:/work" eclipse-mosquitto:2   mosquitto_passwd -c /work/passwd gateway
+docker run --rm -it -v "$PWD/docker/mosquitto:/work" eclipse-mosquitto:2   mosquitto_passwd /work/passwd edge
+
+# 2) 인증서 (예: 자체 CA). 운영에서는 실제 도메인 인증서를 써도 된다
+mkdir -p docker/mosquitto/certs && cd docker/mosquitto/certs
+openssl req -x509 -newkey rsa:4096 -nodes -days 3650 -subj "/CN=cellguard-ca" -keyout ca.key -out ca.crt
+openssl req -newkey rsa:2048 -nodes -subj "/CN=<브로커 호스트명>" -keyout server.key -out server.csr
+openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -out server.crt
+```
+
+게이트웨이는 `.env` 의 `MQTT_USERNAME` / `MQTT_PASSWORD` 로, 엣지는 `mqtts://<호스트>:8883` 와 `ca.crt` 로 접속합니다.
 
 ## 13. Getting Started
 
@@ -675,11 +726,19 @@ cp .env.example .env
 | INFLUXDB_BUCKET | InfluxDB Bucket | cellguard_telemetry |
 | MLOPS_API_TOKEN | MLOps 인증 토큰 | 직접 설정 |
 | EDGE_API_TOKEN | Edge 인증 토큰 | 직접 설정 |
+| AUTH_REQUIRED | 대시보드 API 인증 적용 여부 | true |
+| JWT_SECRET | 관리자 JWT 서명 키 (32자 이상 무작위) | 직접 설정 |
+| JWT_TTL_S | 관리자 토큰 유효 시간(초) | 43200 |
+| TRUST_PROXY | 신뢰할 프록시 (express trust proxy) | loopback, linklocal, uniquelocal |
+| MLOPS_URL | MLOps 서버 주소 (프록시·상태 점검) | http://localhost:8000 |
+| MLOPS_PROXY_TIMEOUT_MS | MLOps 프록시 시간 제한 | 15000 |
+| INFLUXDB_QUERY_TIMEOUT_MS | InfluxDB 조회 시간 제한 | 20000 |
+| INFLUX_RESYNC_MAX_ATTEMPTS | 샘플별 Influx 재동기화 최대 시도 | 5 |
 | DEVICE_ONLINE_THRESHOLD_S | 장비 Online 판단 기준 | 10 |
 | MODEL_STORAGE_DIR | 모델 파일 저장 경로 | ./storage |
 | COMMAND_PIN | 장비 제어 인증 PIN | 직접 설정 |
-
-MODEL_STORAGE_DIR과 COMMAND_PIN은 코드에서 지원하는 추가 환경변수입니다.
+| DISK_PATH | /system/metrics 디스크 경로 | / |
+| PORT | HTTP 포트 | 3000 |
 
 ### Step 4. Start Infrastructure
 
@@ -687,9 +746,12 @@ MODEL_STORAGE_DIR과 COMMAND_PIN은 코드에서 지원하는 추가 환경변�
 docker compose up -d postgres influxdb mosquitto
 ```
 
+Mosquitto 는 `docker/mosquitto/passwd` 와 `docker/mosquitto/certs/` 가 있어야 뜹니다 ([12.5](#125-mqtt-브로커-인증tls)).
+게이트웨이까지 컨테이너로 띄우려면 `docker compose --profile gateway up -d --build` (모델 파일은 `model_storage` 볼륨에 저장).
+
 | Service | Container | Host Port |
 |---|---|---|
-| Mosquitto | cellguard-mosquitto | 1883 |
+| Mosquitto | cellguard-mosquitto | 1883, 8883(TLS) |
 | PostgreSQL | cellguard-postgres | 5433 |
 | InfluxDB | cellguard-influxdb | 8086 |
 
@@ -760,6 +822,15 @@ docker build -t cellguard-gateway .
 Gateway를 별도 컨테이너로 실행하는 경우 데이터베이스 및 MQTT 연결 주소를 컨테이너 네트워크에 맞게 설정하고, 모델 저장 디렉터리에 영속 볼륨을 연결해야 합니다.
 
 ## 15. Testing
+
+### 15.0 Unit Tests
+
+```bash
+npm test
+```
+
+DB·MQTT 없이 실행됩니다 (JWT, 인증 정책 조합, JSON Schema, OTA 응답 형식, 마이그레이션 정적 검사, 앱 스모크).
+`TEST_PG=postgres://user:pass@host:port/db npm test` 로 실제 PostgreSQL 에 마이그레이션을 두 번 적용해 볼 수 있습니다.
 
 ### 15.1 Mock Hardware
 

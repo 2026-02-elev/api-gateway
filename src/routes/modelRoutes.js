@@ -105,6 +105,11 @@ async function registerModel(req, res) {
       '.pt',
       '.pth',
       '.bin',
+      // MLOps OTA 패키지(cellguard_ota_zip)와 모델 파라미터 (계약 A)
+      '.zip',
+      '.json',
+      '.npz',
+      '.npy',
     ];
 
     if (!allowedExtensions.includes(ext)) {

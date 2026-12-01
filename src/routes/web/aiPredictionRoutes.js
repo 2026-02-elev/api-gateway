@@ -24,7 +24,8 @@ const FAULT_TYPES = [
   'HEAT',
   'SENSOR',
   'UART',
-  'I2C'
+  'I2C',
+  'ANOMALY'
 ];
 
 function sendError(res, status, code, message) {

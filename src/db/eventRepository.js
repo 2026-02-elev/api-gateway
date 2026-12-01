@@ -1,6 +1,10 @@
 const db = require('./postgres');
+const { upsertDevice } = require('./deviceUpsert');
 
 async function saveEvent(data) {
+  // 장비의 펌웨어·하드웨어 버전과 마지막 수신 시각 갱신
+  await upsertDevice(data.device_id, data);
+
   const result = await db.query(`
     INSERT INTO cellguard.fault_events
       (event_id, run_id, occurred_at, event_type,

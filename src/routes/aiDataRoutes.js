@@ -76,6 +76,10 @@ module.exports = router;
  * - runs: 실험 정보
  * - fault_events: 고장 발생 기록
  * - diagnostics: CGP 부하 중 전압 측정 및 phase 완료·중단 기록
+ * - ai_predictions: 엣지 AI 판정 (ai_prediction_v1)
+ * - ai_results: 서버 AI 결과 (ai_result_v1)
+ *
+ * 인증: MLOps 토큰(MLOPS_API_TOKEN) 또는 관리자 JWT (src/middleware/auth.js)
  *
  * 주의사항
  * - telemetry가 없는 run의 진단 기록은 반환하지 않는다.
@@ -127,11 +131,13 @@ router.get('/datasets/export', async (req, res) => {
         runs: data.runs.length,
         fault_events: data.fault_events.length,
         diagnostics: data.diagnostics.length,
+        ai_predictions: data.ai_predictions.length,
+        ai_results: data.ai_results.length,
       },
       data,
     });
   } catch (error) {
-    console.error('[Dataset Export 조회 실패]', error);
+    console.error('[Dataset Export 조회 실패]', error.message);
 
     return res.status(503).json({
       error: '데이터셋 조회에 실패했습니다.'

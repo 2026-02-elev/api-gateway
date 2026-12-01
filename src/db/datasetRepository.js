@@ -44,7 +44,7 @@ async function getDataset({ start, end, deviceId, runId, limit }) {
   const samples = result.rows;
 
   if (samples.length === 0) {
-    return { samples: [], runs: [], fault_events: [], diagnostics: [] };
+    return { samples: [], runs: [], fault_events: [], diagnostics: [], ai_predictions: [], ai_results: [] };
   }
 
   const runIds = [...new Set(samples.map(s => s.run_id))];
@@ -82,6 +82,48 @@ async function getDataset({ start, end, deviceId, runId, limit }) {
             diagnostic_hash ASC
   `, [runIds, start, end]);  
 
+  // 엣지 AI 판정 (ai_prediction_v1) — 같은 run·같은 기간
+  const aiPredictionsResult = await db.query(`
+    SELECT
+      prediction_id,
+      device_id,
+      pack_id,
+      run_id,
+      predicted_at,
+      cell_id,
+      stage,
+      model_name,
+      model_version,
+      is_anomaly,
+      anomaly_score,
+      probability,
+      predicted_fault_type,
+      protection_requested,
+      event,
+      payload
+    FROM cellguard.ai_predictions
+    WHERE run_id = ANY($1::text[])
+      AND predicted_at >= $2
+      AND predicted_at < $3
+    ORDER BY predicted_at ASC, prediction_id ASC
+  `, [runIds, start, end]);
+
+  // 서버 AI 결과 (ai_result_v1) — 같은 run·같은 기간
+  const aiResultsResult = await db.query(`
+    SELECT
+      result_id,
+      device_id,
+      run_id,
+      model_version,
+      analyzed_at,
+      payload
+    FROM cellguard.ai_results
+    WHERE run_id = ANY($1::text[])
+      AND analyzed_at >= $2
+      AND analyzed_at < $3
+    ORDER BY analyzed_at ASC, result_id ASC
+  `, [runIds, start, end]);
+
   const runs = [...new Map(samples.map(s => [
     s.run_id,
     {
@@ -105,6 +147,8 @@ async function getDataset({ start, end, deviceId, runId, limit }) {
     runs,
     fault_events: eventsResult.rows,
     diagnostics: diagnosticsResult.rows,
+    ai_predictions: aiPredictionsResult.rows,
+    ai_results: aiResultsResult.rows,
   };
 }
 

@@ -1,4 +1,4 @@
-// 웹 대시보드용 엣지 AI 판정 이력 조회 Repository
+// 웹 대시보드용 엣지 AI 판정 이력 조회 Repository (cellguard.ai_predictions, 명세 5.4)
 
 const db = require('../postgres');
 
@@ -47,7 +47,7 @@ async function getAiPredictions({
 
   const countResult = await db.query(`
     SELECT COUNT(*)::integer AS total
-    FROM cellguard.edge_ai_results
+    FROM cellguard.ai_predictions
     ${where}
   `, params);
 
@@ -64,9 +64,15 @@ async function getAiPredictions({
       is_anomaly,
       anomaly_score,
       predicted_fault_type,
+      pack_id,
+      cell_id,
+      stage,
+      probability,
+      protection_requested,
+      event,
       received_at
       ${includePayload ? ', payload' : ''}
-    FROM cellguard.edge_ai_results
+    FROM cellguard.ai_predictions
     ${where}
     ORDER BY predicted_at DESC, prediction_id
     OFFSET $${params.length - 1}

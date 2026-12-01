@@ -314,6 +314,23 @@
     },
     "raw_log_ref": {
       "type": "string"
+    },
+    "model_ver": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "엣지 모델 버전 {게이트웨이 모델 이름: 게이트웨이 버전} (예: {\"fault_classifier\":\"fault_classifier-v3\"})"
+    },
+    "record_status": {
+      "enum": [
+        "OK",
+        "MISSING_TELEMETRY"
+      ],
+      "description": "생략하면 OK"
     }
   },
   "additionalProperties": true,

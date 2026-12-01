@@ -137,6 +137,8 @@ router.get('/ota/targets/:model_name', async (req, res) => {
             size_bytes: Number(targetModel.size_bytes),
             download_url:
               `/api/v1/ota/models/${encodeURIComponent(targetModel.model_version)}/download`,
+            // 모델 등록 때 MLOps 가 보낸 JSON (metrics, gate_passed, package_sha256 등) — 계약 A 추가 필드
+            metadata: targetModel.metadata ?? {},
           }
         : null,
     });

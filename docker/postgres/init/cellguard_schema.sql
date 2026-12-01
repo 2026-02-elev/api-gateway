@@ -12,7 +12,7 @@
 --
 -- MQTT 토픽 → 저장 테이블
 --  cellguard/v1/{device_id}/telemetry   → telemetry_samples (+ InfluxDB)
---  cellguard/v1/{device_id}/events      → fault_events
+--  cellguard/v1/{device_id}/events      → fault_events (fault_event_v1), ai_predictions (ai_prediction_v1)
 --  cellguard/v1/{device_id}/selftest    → health_reports
 --  cellguard/v1/{device_id}/diagnostics → diagnostic_records
 -- =====================================================================
@@ -369,48 +369,107 @@ CREATE INDEX IF NOT EXISTS ota_deployments_model_time_idx
     ON cellguard.ota_deployments(model_version, deployed_at DESC);
 
 
-
 -- ------------------------------------------------------------------------------
--- edge_ai_results : 엣지 AI 이상 판정 결과
---  - 중복 판단 키: prediction_id
---  - 원본 메시지를 payload에 JSONB로 보존 (이상 여부, 이상 점수, 예측 고장 종류 등)
+-- ai_predictions : 엣지 AI 판정 이벤트 (ai_prediction_v1, 명세 5.4)
+--  - 엣지 ②잔차·③분류기·부하 점검 판정이 탐지(detected)·해제(cleared)될 때마다 들어온다.
+--  - 중복 판단 키: prediction_id (엣지가 결정적으로 만든다)
+--  - 원본 메시지를 payload에 JSONB로 보존
+--  - 예전 이름 edge_ai_results. 운영 DB는 게이트웨이 기동 시 src/db/migrations.js 가 이름을 바꾼다.
 -- ------------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS cellguard.edge_ai_results (
-    prediction_id TEXT PRIMARY KEY,
-    device_id TEXT NOT NULL
-        REFERENCES cellguard.devices(device_id),
-    run_id TEXT NOT NULL,
-    predicted_at TIMESTAMPTZ NOT NULL,
-    model_name TEXT NOT NULL
-        CHECK (model_name IN (
-            'residual',
-            'fault_classifier',
-            'load_classifier'
-        )),
-    model_version TEXT NOT NULL,
-    is_anomaly BOOLEAN NOT NULL,
-    anomaly_score DOUBLE PRECISION NOT NULL
-        CHECK (anomaly_score BETWEEN 0 AND 1),
-    predicted_fault_type TEXT
-        CHECK (predicted_fault_type IN (
-            'NONE', 'ESR', 'LEAK', 'HEAT',
-            'SENSOR', 'UART', 'I2C'
-        )),
-    payload JSONB NOT NULL,
-    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+CREATE TABLE IF NOT EXISTS cellguard.ai_predictions (
+    prediction_id         TEXT PRIMARY KEY,
+    device_id             TEXT NOT NULL
+                          REFERENCES cellguard.devices(device_id),
+    pack_id               TEXT,
+    run_id                TEXT NOT NULL,
+    predicted_at          TIMESTAMPTZ NOT NULL,             -- 판정 시각 (timestamp_utc)
+    cell_id               SMALLINT CHECK (cell_id BETWEEN 1 AND 4),
+    stage                 TEXT,                             -- residual(②) / classifier(③) / load_check
+    model_name            TEXT NOT NULL
+                          CHECK (model_name IN (
+                              'residual',
+                              'fault_classifier',
+                              'load_classifier'
+                          )),
+    model_version         TEXT NOT NULL,                    -- 게이트웨이 버전 (예: fault_classifier-v3)
+    is_anomaly            BOOLEAN NOT NULL,
+    anomaly_score         DOUBLE PRECISION NOT NULL,
+    probability           DOUBLE PRECISION,
+    predicted_fault_type  TEXT,                             -- 명세의 fault_type (HEAT/LEAK/ESR/ANOMALY/NONE ...)
+    protection_requested  BOOLEAN,                          -- 이 판정으로 보호 동작을 요청했는지
+    event                 TEXT,                             -- detected / cleared
+    payload               JSONB NOT NULL,
+    received_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
 
-    CONSTRAINT edge_ai_payload_object
+    CONSTRAINT ai_predictions_payload_object
         CHECK (jsonb_typeof(payload) = 'object'),
-    CONSTRAINT edge_ai_schema_version
+    CONSTRAINT ai_predictions_schema_version
         CHECK (payload->>'schema_version' = 'ai_prediction_v1'),
-    CONSTRAINT edge_ai_prediction_id_matches
+    CONSTRAINT ai_predictions_id_matches
         CHECK (payload->>'prediction_id' = prediction_id),
-    CONSTRAINT edge_ai_device_id_matches
+    CONSTRAINT ai_predictions_device_matches
         CHECK (payload->>'device_id' = device_id)
 );
 
-CREATE INDEX IF NOT EXISTS edge_ai_results_run_time_idx
-    ON cellguard.edge_ai_results(run_id, predicted_at DESC);
+CREATE INDEX IF NOT EXISTS ai_predictions_run_time_idx
+    ON cellguard.ai_predictions(run_id, predicted_at DESC);
 
-CREATE INDEX IF NOT EXISTS edge_ai_results_device_time_idx
-    ON cellguard.edge_ai_results(device_id, predicted_at DESC);
+CREATE INDEX IF NOT EXISTS ai_predictions_device_time_idx
+    ON cellguard.ai_predictions(device_id, predicted_at DESC);
+
+
+-- ------------------------------------------------------------------------------
+-- pack_calibrations / pack_calibration_history : 팩 보정값 (MLOps packs.py 가 만든 JSON 그대로)
+--  - pack_calibrations: 팩마다 최신 1개 (computed_at 이 가장 늦은 것)
+--  - pack_calibration_history: 받은 것 전부
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.pack_calibrations (
+    pack_id      TEXT PRIMARY KEY,
+    calibration  JSONB NOT NULL,
+    computed_at  TIMESTAMPTZ NOT NULL,
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT pack_calibrations_object CHECK (jsonb_typeof(calibration) = 'object')
+);
+
+CREATE TABLE IF NOT EXISTS cellguard.pack_calibration_history (
+    id           BIGSERIAL PRIMARY KEY,
+    pack_id      TEXT NOT NULL,
+    calibration  JSONB NOT NULL,
+    computed_at  TIMESTAMPTZ NOT NULL,
+    received_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT pack_calibration_history_object CHECK (jsonb_typeof(calibration) = 'object')
+);
+
+CREATE INDEX IF NOT EXISTS pack_calibration_history_pack_idx
+    ON cellguard.pack_calibration_history(pack_id, computed_at DESC);
+
+
+-- ------------------------------------------------------------------------------
+-- admin_users : 대시보드 관리자 계정 (명세 2.1·6.1)
+--  - password_hash: scrypt (형식 scrypt$N$r$p$salt$hash, base64url)
+--  - 계정 만들기: node scripts/create-admin.js <username>
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.admin_users (
+    id             BIGSERIAL PRIMARY KEY,
+    username       TEXT NOT NULL UNIQUE,
+    password_hash  TEXT NOT NULL,
+    role           TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('admin','viewer')),
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_login_at  TIMESTAMPTZ
+);
+
+
+-- ------------------------------------------------------------------------------
+-- influx_sync_failures : InfluxDB 재동기화가 영구 오류(4xx 등)로 실패한 샘플
+--  - telemetry_samples 를 ALTER 하지 않으려고 따로 둔다.
+--  - attempts 가 INFLUX_RESYNC_MAX_ATTEMPTS 이상이면 재동기화에서 건너뛴다.
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cellguard.influx_sync_failures (
+    run_id           TEXT NOT NULL,
+    sample_at        TIMESTAMPTZ NOT NULL,
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    last_error       TEXT,
+    last_attempt_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    next_attempt_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (run_id, sample_at)
+);
