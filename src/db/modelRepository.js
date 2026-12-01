@@ -76,7 +76,8 @@ async function getDeploymentTarget(modelName) {
       m.model_name,
       m.model_version,
       m.sha256_hex,
-      m.size_bytes
+      m.size_bytes,
+      m.metadata
     FROM cellguard.model_deployment_targets t
     JOIN cellguard.models m
       ON m.model_name = t.model_name
