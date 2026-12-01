@@ -1,8 +1,16 @@
 // 웹 대시보드용 텔레메트리 조회 Repository
+//
+// InfluxDB 조회를 가볍게 하는 원칙 (1GB 서버에서 RequestTimedOutError 가 났던 원인 정리)
+//  - range 를 항상 좁힌다: 실험 조회는 runs.first_sample_at ~ last_sample_at 로 자른다 (start: 0 금지).
+//  - from() |> range() |> filter() 바로 뒤에 aggregateWindow / limit 을 붙여 저장소 쪽 pushdown 이 되게 한다.
+//    (변수 하나를 두 갈래로 나눠 쓰거나, 그 사이에 group() 을 넣으면 pushdown 이 꺼져 모든 원시 점을 메모리로 읽는다)
+//  - 필요한 필드만 읽는다 (fields·cell 지정 시).
+//  - 같은 조회가 동시에·연달아 들어오면 5초 동안 결과를 나눠 쓴다 (memoAsync).
+// 응답 형식은 바뀌지 않는다.
 
-
-const { queryApi } = require('../influx');
+const { getQueryApi } = require('../influx');
 const db = require('../postgres');
+const { memoAsync } = require('../../utils/memoAsync');
 
 const BUCKET =
   process.env.INFLUXDB_BUCKET || 'cellguard_telemetry';
@@ -83,24 +91,41 @@ async function findRun(runId) {
   return result.rows[0] ?? null;
 }
 
-// 공통 Flux 조회 조건 생성
+const QUALITY_FIELDS = ['record_status', 'current_quality', 'voltage_quality'];
+
+// 응답에 필요한 Influx 필드 이름 목록. null 이면 전부.
+function influxFieldsFor({ fields, cell } = {}) {
+  if (!fields && !cell) return null;
+
+  const names = new Set(QUALITY_FIELDS);
+  const cells = cell ? [cell] : [1, 2, 3, 4];
+
+  for (const name of fields || AVAILABLE_FIELDS) {
+    if (ARRAY_FIELDS[name]) {
+      const [prefix, suffix] = ARRAY_FIELDS[name];
+      for (const i of cells) names.add(`${prefix}${i}${suffix}`);
+    } else {
+      names.add(name);
+    }
+  }
+  return [...names];
+}
+
+function fieldPredicate(names) {
+  return names.map((name) => `r._field == ${quote(name)}`).join(' or ');
+}
+
+// 공통 Flux 조회 조건 생성: from |> range |> filter (pushdown 되는 형태 그대로)
+// from·to 는 항상 주어진다 (실험 조회는 clampToRun, 집계는 라우트에서 필수).
 function buildBaseQuery({
   runId,
   deviceId,
   packId,
   from,
-  to
+  to,
+  fieldNames
 }) {
-  let flux = `
-    from(bucket: ${quote(BUCKET)})
-      |> range(
-        start: ${from ? `time(v: ${quote(from)})` : '0'},
-        stop: ${to ? `time(v: ${quote(to)})` : 'now()'}
-      )
-      |> filter(fn: (r) =>
-        r._measurement == ${quote(MEASUREMENT)}
-      )
-  `;
+  const predicates = [`r._measurement == ${quote(MEASUREMENT)}`];
 
   const filters = {
     run_id: runId,
@@ -109,16 +134,14 @@ function buildBaseQuery({
   };
 
   for (const [key, value] of Object.entries(filters)) {
-    if (value !== undefined) {
-      flux += `
-        |> filter(fn: (r) =>
-          r.${key} == ${quote(value)}
-        )
-      `;
-    }
+    if (value !== undefined) predicates.push(`r.${key} == ${quote(value)}`);
   }
 
-  return flux;
+  if (fieldNames && fieldNames.length) predicates.push(`(${fieldPredicate(fieldNames)})`);
+
+  return `from(bucket: ${quote(BUCKET)})
+    |> range(start: time(v: ${quote(from)}), stop: time(v: ${quote(to)}))
+    |> filter(fn: (r) => ${predicates.join(' and ')})`;
 }
 
 // InfluxDB 행을 웹 응답 형식으로 변환
@@ -187,7 +210,14 @@ function buildRawQuery(base, {
   limit,
   descending = false
 }) {
-  let flux = base + `
+  // 오름차순이면 필드(시리즈)마다 앞에서 limit 개만 읽어도 결과의 앞 limit 행은 모두 채워진다.
+  // (결측 행을 거르는 경우에는 걸러진 만큼 더 읽어야 하므로 미리 자르지 않는다)
+  const preLimit = includeMissing && !descending
+    ? `
+    |> limit(n: ${limit})`
+    : '';
+
+  let flux = base + preLimit + `
     |> pivot(
       rowKey: ["_time"],
       columnKey: ["_field"],
@@ -217,42 +247,44 @@ function buildRawQuery(base, {
 }
 
 // 시간 구간별 집계 쿼리
-function buildAggregateQuery(base, {
+//  - 숫자 필드와 품질 필드를 각각 from() 부터 따로 읽고, filter 바로 뒤에 aggregateWindow 를 붙인다 (pushdown).
+//  - mergeSeries: 여러 실험(run_id·pack_id 태그가 다른 시리즈)을 합칠 때. 구간마다 시리즈별로 먼저 묶은 뒤
+//    같은 필드·같은 구간끼리 한 번 더 묶는다 (같은 장비의 실험은 시간이 겹치지 않으므로 대부분 시리즈 하나).
+function buildAggregateQuery(baseOptions, {
   resolution,
   agg,
   limit,
-  includeMissing = true
+  includeMissing = true,
+  fieldNames = null,
+  mergeSeries = false
 }) {
-  const numericFilter = NUMERIC_FIELDS
-    .map(name => `r._field == ${quote(name)}`)
-    .join(' or ');
+  const numericFields = fieldNames
+    ? NUMERIC_FIELDS.filter((name) => fieldNames.includes(name))
+    : NUMERIC_FIELDS;
+
+  const merge = (fn) => (mergeSeries
+    ? `
+      |> group(columns: ["_field", "_time"])
+      |> ${fn}()
+      |> group(columns: ["_field"])`
+    : '');
+
+  const numeric = numericFields.length
+    ? `numeric = ${buildBaseQuery({ ...baseOptions, fieldNames: numericFields })}
+      |> aggregateWindow(every: ${resolution}, fn: ${agg}, createEmpty: false)${merge(agg)}
+`
+    : '';
+
+  const quality = `quality = ${buildBaseQuery({ ...baseOptions, fieldNames: QUALITY_FIELDS })}
+      |> aggregateWindow(every: ${resolution}, fn: last, createEmpty: false)${merge('last')}
+`;
+
+  const tables = numericFields.length ? '[numeric, quality]' : '[quality]';
 
   return `
-    data = ${base}
-
-    numeric = data
-      |> filter(fn: (r) => ${numericFilter})
-      |> group(columns: ["_field"])
-      |> aggregateWindow(
-        every: ${resolution},
-        fn: ${agg},
-        createEmpty: false
-      )
-
-    quality = data
-      |> filter(fn: (r) =>
-        r._field == "record_status" or
-        r._field == "current_quality" or
-        r._field == "voltage_quality"
-      )
-      |> group(columns: ["_field"])
-      |> aggregateWindow(
-        every: ${resolution},
-        fn: last,
-        createEmpty: false
-      )
-
-    union(tables: [numeric, quality])
+    ${numeric}
+    ${quality}
+    union(tables: ${tables})
       |> pivot(
         rowKey: ["_time"],
         columnKey: ["_field"],
@@ -325,8 +357,31 @@ async function getRunTelemetryFromPostgres(runId, { from, to, resolution, limit 
   };
 }
 
+function emptyRunResult(runId, resolution, agg) {
+  return {
+    run_id: runId,
+    resolution,
+    agg: resolution === 'raw' ? null : agg,
+    items: [],
+    has_more: false
+  };
+}
+
+// 실험의 실제 데이터 구간으로 조회 범위를 자른다. 겹치지 않으면 null.
+function clampToRun(run, { from, to }, now = Date.now()) {
+  if (!run.first_sample_at || !run.last_sample_at) return null;
+
+  const first = new Date(run.first_sample_at).getTime();
+  const last = new Date(run.last_sample_at).getTime() + 1000;   // stop 은 미포함이므로 1초 여유
+  const start = Math.max(from ? Date.parse(from) : first, first);
+  const stop = Math.min(to ? Date.parse(to) : now, last);
+
+  if (!(start < stop)) return null;
+  return { from: new Date(start).toISOString(), to: new Date(stop).toISOString() };
+}
+
 // 1. 실험별 텔레메트리 조회
-async function getRunTelemetry(runId, {
+async function getRunTelemetryUncached(runId, {
   from,
   to,
   cell,
@@ -344,25 +399,26 @@ async function getRunTelemetry(runId, {
     return getRunTelemetryFromPostgres(runId, { from, to, resolution, limit });
   }
 
-  const base = buildBaseQuery({
-    runId,
-    from,
-    to
-  });
+  const range = clampToRun(run, { from, to });
+  if (!range) return emptyRunResult(runId, resolution, agg);
+
+  const fieldNames = influxFieldsFor({ fields, cell });
+  const baseOptions = { runId, ...range };
 
   const flux = resolution === 'raw'
-    ? buildRawQuery(base, {
+    ? buildRawQuery(buildBaseQuery({ ...baseOptions, fieldNames }), {
         includeMissing,
         limit: limit + 1
       })
-    : buildAggregateQuery(base, {
+    : buildAggregateQuery(baseOptions, {
         resolution,
         agg,
         includeMissing,
-        limit: limit + 1
+        limit: limit + 1,
+        fieldNames
       });
 
-  const rows = await queryApi.collectRows(flux);
+  const rows = await getQueryApi().collectRows(flux);
 
   return {
     run_id: runId,
@@ -374,6 +430,8 @@ async function getRunTelemetry(runId, {
     has_more: rows.length > limit
   };
 }
+
+const getRunTelemetry = memoAsync(getRunTelemetryUncached, { ttlMs: 5000, maxEntries: 100 });
 
 // 2. 실험별 최신 텔레메트리 조회
 async function getLatestTelemetry(runId) {
@@ -401,8 +459,8 @@ async function getLatestTelemetry(runId) {
   };
 }
 
-// 3. 여러 실험에 걸친 텔레메트리 집계
-async function getAggregateTelemetry({
+// 3. 여러 실험에 걸친 텔레메트리 집계 (from·to 필수 — 라우트에서 검사)
+async function getAggregateTelemetryUncached({
   deviceId,
   packId,
   from,
@@ -413,20 +471,15 @@ async function getAggregateTelemetry({
   agg = 'mean',
   limit = 2000
 }) {
-  const base = buildBaseQuery({
-    deviceId,
-    packId,
-    from,
-    to
-  });
-
-  const flux = buildAggregateQuery(base, {
+  const flux = buildAggregateQuery({ deviceId, packId, from, to }, {
     resolution,
     agg,
-    limit: limit + 1
+    limit: limit + 1,
+    fieldNames: influxFieldsFor({ fields, cell }),
+    mergeSeries: true
   });
 
-  const rows = await queryApi.collectRows(flux);
+  const rows = await getQueryApi().collectRows(flux);
 
   return {
     device_id: deviceId ?? null,
@@ -440,8 +493,15 @@ async function getAggregateTelemetry({
   };
 }
 
+const getAggregateTelemetry = memoAsync(getAggregateTelemetryUncached, { ttlMs: 5000, maxEntries: 100 });
+
 module.exports = {
   AVAILABLE_FIELDS,
+  buildAggregateQuery,
+  buildBaseQuery,
+  buildRawQuery,
+  clampToRun,
+  influxFieldsFor,
   getRunTelemetry,
   getLatestTelemetry,
   getAggregateTelemetry
