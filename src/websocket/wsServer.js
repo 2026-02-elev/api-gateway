@@ -1,6 +1,12 @@
 // WebSocket 연결 관리, 토픽 구독, 필터링, 메시지 전송
+//
+// 인증 (AUTH_REQUIRED=true 일 때, 계약 F)
+//   - 접속 URL ?token=<관리자 JWT>, 또는 접속 후 첫 메시지 {"action":"auth","token":"<JWT>"}
+//   - 인증 전에는 subscribe 가 NOT_AUTHENTICATED 로 거부되고 아무 데이터도 받지 않는다.
+//   - AUTH_TIMEOUT_MS 안에 인증하지 않거나, 토큰이 틀리거나, 토큰이 만료되면 4401 로 닫는다.
 
 const { WebSocketServer, WebSocket } = require('ws');
+const { authConfig, authenticateAdminToken } = require('../middleware/auth');
 
 let wss = null;
 
@@ -26,6 +32,8 @@ const TYPE_TO_TOPIC = {
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 const MAX_CLIENTS = 50;
+const AUTH_TIMEOUT_MS = 10_000;
+const CLOSE_UNAUTHORIZED = 4401;
 const MAX_BUFFERED_BYTES = 1024 * 1024;
 
 // JSON 메시지 전송
@@ -86,6 +94,39 @@ function validateFilter(filter) {
       typeof value === 'string' &&
       ID.test(value)
   );
+}
+
+// 인증 성공 처리
+function acceptAuth(ws, principal) {
+  ws.authenticated = true;
+  ws.principal = principal;
+  if (ws.authTimer) {
+    clearTimeout(ws.authTimer);
+    ws.authTimer = null;
+  }
+}
+
+// {action:"auth", token}
+function handleAuth(ws, message) {
+  if (!authConfig().required) {
+    return sendJson(ws, { type: 'auth_ok', user: null });
+  }
+
+  const principal = typeof message.token === 'string'
+    ? authenticateAdminToken(message.token)
+    : null;
+
+  if (!principal) {
+    sendError(ws, 'AUTH_FAILED', '토큰이 올바르지 않거나 만료되었습니다.');
+    ws.close(CLOSE_UNAUTHORIZED, 'Unauthorized');
+    return undefined;
+  }
+
+  acceptAuth(ws, principal);
+  return sendJson(ws, {
+    type: 'auth_ok',
+    user: { username: principal.username, role: principal.role }
+  });
 }
 
 // 구독 등록
@@ -171,6 +212,18 @@ function handleMessage(ws, raw, isBinary) {
     );
   }
 
+  if (message.action === 'auth') {
+    return handleAuth(ws, message);
+  }
+
+  if (!ws.authenticated && message.action !== 'ping') {
+    return sendError(
+      ws,
+      'NOT_AUTHENTICATED',
+      '먼저 인증하세요. {"action":"auth","token":"<JWT>"}'
+    );
+  }
+
   switch (message.action) {
     case 'subscribe':
       return handleSubscribe(ws, message);
@@ -231,7 +284,7 @@ function broadcast(type, data) {
   };
 
   for (const ws of wss.clients) {
-    if (ws.readyState !== WebSocket.OPEN) {
+    if (ws.readyState !== WebSocket.OPEN || !ws.authenticated) {
       continue;
     }
 
@@ -264,7 +317,7 @@ function initWebSocket(server) {
     perMessageDeflate: false
   });
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
     ws.on('error', (error) => {
       console.error('[WS] 오류:', error.message);
     });
@@ -278,6 +331,31 @@ function initWebSocket(server) {
     ws.subscriptions = new Map();
     ws.isAlive = true;
 
+    // 인증: AUTH_REQUIRED 가 꺼져 있으면 바로 통과
+    ws.authenticated = false;
+    if (!authConfig().required) {
+      ws.authenticated = true;
+    } else {
+      let token = null;
+      try {
+        token = new URL(req.url, 'http://localhost').searchParams.get('token');
+      } catch {
+        token = null;
+      }
+      const principal = token ? authenticateAdminToken(token) : null;
+
+      if (principal) {
+        acceptAuth(ws, principal);
+      } else if (token) {
+        ws.close(CLOSE_UNAUTHORIZED, 'Unauthorized');
+        return;
+      } else {
+        ws.authTimer = setTimeout(() => {
+          if (!ws.authenticated) ws.close(CLOSE_UNAUTHORIZED, 'Authentication timeout');
+        }, AUTH_TIMEOUT_MS);
+      }
+    }
+
     console.log('[WS] 연결:', wss.clients.size);
 
     ws.on('message', (raw, isBinary) => {
@@ -290,6 +368,7 @@ function initWebSocket(server) {
 
     ws.on('close', () => {
       ws.subscriptions.clear();
+      if (ws.authTimer) clearTimeout(ws.authTimer);
 
       console.log(
         '[WS] 연결 종료:',
@@ -311,6 +390,12 @@ function initWebSocket(server) {
 
       if (!ws.isAlive) {
         ws.terminate();
+        continue;
+      }
+
+      // 로그인 토큰이 만료되면 연결을 닫는다 (클라이언트는 다시 로그인 후 재접속)
+      if (ws.principal?.exp && ws.principal.exp * 1000 <= Date.now()) {
+        ws.close(CLOSE_UNAUTHORIZED, 'Token expired');
         continue;
       }
 

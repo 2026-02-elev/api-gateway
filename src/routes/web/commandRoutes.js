@@ -3,9 +3,10 @@
 //   POST /api/v1/devices/{device_id}/commands      명령을 MQTT cellguard/v1/{device_id}/command 로 보낸다 (202)
 //   GET  /api/v1/devices/{device_id}/commands/last 최근 명령 처리 결과(엣지의 COMMAND_ACK)
 //
-// 하드웨어를 움직이는 명령이라 인증이 필요하다. 로그인(JWT)이 없으므로 환경변수 COMMAND_PIN 과 같은 값을
-// X-Command-Pin 헤더로 받는다. 대시보드는 PIN 을 번들에 넣지 않고 사용자가 입력하게 한다.
-// COMMAND_PIN 이 없으면 명령 API 는 꺼진다 (503).
+// 하드웨어를 움직이는 명령이라 두 겹으로 막는다 (계약 F).
+//  1. 관리자 JWT — src/middleware/auth.js (AUTH_REQUIRED=true 일 때. viewer 역할은 403)
+//  2. 환경변수 COMMAND_PIN 과 같은 값을 X-Command-Pin 헤더로 받는다. 대시보드는 PIN 을 번들에 넣지 않고
+//     사용자가 입력하게 한다. COMMAND_PIN 이 없으면 명령 API 는 꺼진다 (503).
 const crypto = require('node:crypto');
 const express = require('express');
 
