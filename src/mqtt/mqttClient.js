@@ -5,7 +5,7 @@ const { saveEvent } = require('../db/eventRepository');
 const { saveHealthReport } = require('../db/healthRepository');
 const { saveDiagnostic } = require('../db/diagnosticRepository');
 const { saveInfluxTelemetry } = require('../db/influxTelemetryRepository');
-const { saveEdgeAiResult } = require('../db/edgeAiRepository');
+const { saveAiPrediction } = require('../db/aiPredictionRepository');
 const { broadcast } = require('../websocket/wsServer');
 
 const brokerUrl = process.env.MQTT_URL || 'mqtt://localhost:1883';
@@ -21,8 +21,21 @@ const TOPICS = KINDS.map(
   (kind) => `cellguard/v1/+/${kind}`
 );
 
-// Mosquitto 중복 수신 여부 확인을 위한 값
-const receivedCounts = new Map();
+// 텔레메트리는 1Hz 라 건마다 로그를 남기지 않고 1분마다 한 줄로 요약한다
+const SUMMARY_INTERVAL_MS = 60_000;
+const telemetryStats = { received: 0, saved: 0, duplicate: 0, pgFailed: 0, influxFailed: 0 };
+let summaryTimer = null;
+
+function logTelemetrySummary() {
+  const s = telemetryStats;
+  if (s.received || s.pgFailed || s.influxFailed) {
+    console.log(
+      `[MQTT] telemetry 1분 요약: 수신 ${s.received}, 저장 ${s.saved}, 중복 ${s.duplicate}`
+      + `, PostgreSQL 실패 ${s.pgFailed}, InfluxDB 실패 ${s.influxFailed}`
+    );
+  }
+  for (const key of Object.keys(s)) s[key] = 0;
+}
 
 function handleMessage(topic, buffer) {
   const parts = topic.split('/');
@@ -82,12 +95,11 @@ function handleMessage(topic, buffer) {
     return;
   }
 
-  console.log(
-    `[MQTT] valid ${kind} (${deviceId})`,
-    data
-  );
+  // 텔레메트리 외에는 한 줄로만 남긴다 (payload 전체를 찍지 않는다)
+  if (kind !== 'telemetry') {
+    console.log(`[MQTT] ${kind} ${data.schema_version ?? ''} (${deviceId})`);
+  }
 
-  
   // 검증된 Events 메시지를 schema_version에 따라 저장
   if (kind === 'events') {
     if (data.schema_version === 'fault_event_v1') {
@@ -107,15 +119,15 @@ function handleMessage(topic, buffer) {
         });
 
     } else if (data.schema_version === 'ai_prediction_v1') {
-      saveEdgeAiResult(data)
+      saveAiPrediction(data)
         .then(result => {
           if (result) {
             console.log(
               `[PostgreSQL] AI 판정 저장 성공: ${data.prediction_id}`
             );
 
-            // WebSocket - ai_prediction
-            broadcast('ai_prediction', data);
+            // WebSocket - ai_prediction (토픽 ai). 원본 메시지 + 명세 5.4 정규화 값
+            broadcast('ai_prediction', { ...data, received_at: result.received_at });
           } else {
             console.log(
               `[PostgreSQL] 중복 AI 판정 무시: ${data.prediction_id}`
@@ -175,36 +187,35 @@ function handleMessage(topic, buffer) {
   // 검증된 Telemetry를 PostgreSQL에 저장
   // PostgreSQL 저장 성공 시 InfluxDB에도 저장
   if (kind === 'telemetry') {
-    // 중복 메시지 수신 여부 확인
-    const key = `${data.run_id}|${data.timestamp_utc}`;
-    const count = (receivedCounts.get(key) || 0) + 1;
-
-    receivedCounts.set(key, count);
-
-    console.log(`[TEST] telemetry 수신 횟수: ${count} (${key})`);
+    telemetryStats.received += 1;
 
     saveTelemetry(data)
       .then(async (result) => {
-        if (result) {
-          console.log(`[PostgreSQL] telemetry 저장 성공: ${data.run_id}`);
-        
-          // WebSocket - telemetry
-          broadcast('telemetry', data);
+        if (!result) {
+          telemetryStats.duplicate += 1;
+          return;
+        }
+        telemetryStats.saved += 1;
 
-          // 신규 telemetry만 InfluxDB에 저장
-          // 중복 메시지는 무시하고, 미동기화 데이터는 별도 복구 작업에서 처리
-          try {
-            await saveInfluxTelemetry(data);
-            console.log(`[InfluxDB] telemetry 저장 성공: ${data.run_id}`);
-          } catch (error) {
-            console.error('[InfluxDB] telemetry 저장 실패:', error.message);
+        // WebSocket - telemetry
+        broadcast('telemetry', data);
+
+        // 신규 telemetry만 InfluxDB에 저장
+        // 중복 메시지는 무시하고, 미동기화 데이터는 별도 복구 작업에서 처리
+        try {
+          await saveInfluxTelemetry(data);
+        } catch (error) {
+          telemetryStats.influxFailed += 1;
+          if (telemetryStats.influxFailed === 1) {
+            console.error('[InfluxDB] telemetry 저장 실패 (이후 1분간은 요약만):', error.message);
           }
-        } else {
-          console.log(`[PostgreSQL] 중복 샘플: ${data.run_id}`);
         }
       })
       .catch((error) => {
-        console.error('[PostgreSQL] telemetry 저장 실패:', error.message);
+        telemetryStats.pgFailed += 1;
+        if (telemetryStats.pgFailed === 1) {
+          console.error('[PostgreSQL] telemetry 저장 실패 (이후 1분간은 요약만):', error.message);
+        }
       });
   }
 }
@@ -228,6 +239,11 @@ function startMqtt() {
   });
 
   commandClient = client;
+
+  if (!summaryTimer) {
+    summaryTimer = setInterval(logTelemetrySummary, SUMMARY_INTERVAL_MS);
+    summaryTimer.unref();
+  }
 
   client.on('connect', () => {
     console.log(`[MQTT] connected: ${brokerUrl}`);
@@ -285,4 +301,8 @@ function publishCommand(deviceId, payload) {
   });
 }
 
-module.exports = { startMqtt, publishCommand };
+function isConnected() {
+  return Boolean(commandClient && commandClient.connected);
+}
+
+module.exports = { startMqtt, publishCommand, isConnected, handleMessage };

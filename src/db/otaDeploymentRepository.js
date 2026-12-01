@@ -1,8 +1,12 @@
 // 새 모델 버전 적용 결과 저장
 
 const db = require('./postgres');
+const { upsertDevice } = require('./deviceUpsert');
 
 async function saveOtaDeployment(data) {
+  // 처음 보고하는 장비여도 FK 오류가 나지 않게 등록 (HTTP 보고라 last_seen_at 은 건드리지 않는다)
+  await upsertDevice(data.device_id, {}, { touchLastSeen: false });
+
   const result = await db.query(`
     INSERT INTO cellguard.ota_deployments (
       deployment_id,

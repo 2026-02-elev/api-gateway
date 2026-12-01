@@ -141,10 +141,15 @@ async function getRunTimeline(runId) {
         'is_anomaly', is_anomaly,
         'anomaly_score', anomaly_score,
         'predicted_fault_type', predicted_fault_type,
+        'cell_id', cell_id,
+        'stage', stage,
+        'probability', probability,
+        'protection_requested', protection_requested,
+        'event', event,
         'payload', payload
       ) AS data
 
-    FROM cellguard.edge_ai_results
+    FROM cellguard.ai_predictions
     WHERE run_id = $1
 
     UNION ALL
