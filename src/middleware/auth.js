@@ -40,7 +40,9 @@ const POLICIES = [
   { method: 'GET', path: /^\/packs\/[^/]+\/calibration\/?$/, roles: ['admin', 'mlops', 'edge'] },
   { method: 'GET', path: /^\/ota\//, roles: ['admin', 'mlops', 'edge'] },
 
-  // MLOps 프록시: MLOps 서버에는 자체 인증이 없으므로 항상 관리자만
+  // MLOps 프록시: 읽기(GET)는 다른 대시보드 API 와 같이 AUTH_REQUIRED 를 따른다 (대시보드 모델·MLOps 화면).
+  // 쓰기(학습·승격 등)는 MLOps 서버에 자체 인증이 없으므로 항상 관리자만.
+  { method: 'GET', path: /^\/mlops(\/|$)/, roles: ['admin'] },
   { method: ANY, path: /^\/mlops(\/|$)/, roles: ['admin'], always: true },
 
   // 나머지: 읽기는 관리자·MLOps, 쓰기(제어 명령 등)는 관리자
