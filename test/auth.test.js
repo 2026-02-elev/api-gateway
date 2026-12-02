@@ -92,8 +92,9 @@ test('AUTH_REQUIRED=false: 대시보드 API 는 열리고 서비스·관리 API 
   assert.equal((await call('GET', '/datasets/export')).status, 401);
   assert.equal((await call('GET', '/datasets/export', adminJwt)).status, 200);
   assert.equal((await call('GET', '/telemetry', MLOPS)).status, 200);
-  assert.equal((await call('GET', '/mlops/health')).status, 401);
-  assert.equal((await call('GET', '/mlops/health', MLOPS)).status, 403);
+  assert.equal((await call('GET', '/mlops/health')).status, 200);       // 읽기는 AUTH_REQUIRED 를 따른다
+  assert.equal((await call('POST', '/mlops/train')).status, 401);       // 쓰기는 항상 관리자
+  assert.equal((await call('POST', '/mlops/train', MLOPS)).status, 403);
   assert.equal((await call('POST', '/mlops/train', adminJwt)).status, 200);
   assert.equal((await call('POST', '/mlops/train', viewerJwt)).status, 403);
   assert.equal((await call('GET', '/auth/me')).status, 401);
@@ -134,7 +135,8 @@ test('필요한 인증 수단이 설정되지 않으면 503', async () => {
   // AUTH_REQUIRED=false 면 JWT_SECRET 없이도 대시보드 API 는 열린다
   setEnv({ AUTH_REQUIRED: 'false' });
   assert.equal((await call('GET', '/devices')).status, 200);
-  assert.equal((await call('GET', '/mlops/health')).status, 503);
+  assert.equal((await call('GET', '/mlops/health')).status, 200);
+  assert.equal((await call('POST', '/mlops/train')).status, 503);
 });
 
 test('WebSocket 인증은 관리자 JWT 만', () => {
